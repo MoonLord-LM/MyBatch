@@ -402,22 +402,22 @@ try {
         if ($formatGroups.ContainsKey($formatKey)) {
             $formatGroups[$formatKey].Count++;
         } else {
-            $pixels = 0;
-            try { $pixels = [int]$clip.VideoWidth * [int]$clip.VideoHeight } catch { }
+            $shortSide = 0;
+            try { $shortSide = [Math]::Min([int]$clip.VideoWidth, [int]$clip.VideoHeight) } catch { }
             $formatGroups[$formatKey] = [pscustomobject]@{
                 Key = $formatKey;
                 Count = 1;
-                Pixels = $pixels;
+                ShortSide = $shortSide;
                 Description = $formatDescription;
                 Sample = $clip;
             };
         }
     }
 
-    # 按分辨率、数量降序展示所有格式，取第一项作为转码目标
+    # 按窄边的分辨率、数量降序展示所有格式，取第一项作为转码目标
     Write-Host ('正在统计视频格式');
-    $sortedGroups = @($formatGroups.Values | Sort-Object -Property @{ Expression = { $_.Pixels }; Descending = $true }, @{ Expression = { $_.Count }; Descending = $true }, @{ Expression = { $_.Key }; Descending = $false });
-    Write-Host ('共 ' + $probeList.Count + ' 个视频，' + $sortedGroups.Count + ' 种格式（按分辨率、数量降序，第一项为转码目标）：');
+    $sortedGroups = @($formatGroups.Values | Sort-Object -Property @{ Expression = { $_.ShortSide }; Descending = $true }, @{ Expression = { $_.Count }; Descending = $true }, @{ Expression = { $_.Key }; Descending = $false });
+    Write-Host ('共 ' + $probeList.Count + ' 个视频，' + $sortedGroups.Count + ' 种格式（按窄边的分辨率、数量降序，第一项为转码目标）：');
     foreach ($group in $sortedGroups) {
         Write-Host ('[' + $group.Count + '/' + $probeList.Count + '] ' + $group.Description);
     }
@@ -605,7 +605,7 @@ try {
 
     # 参数不一致时按缓存的参数转码，不再重复探测
     if (-not $fileConsistent) {
-        $suffixSafe = ($targetClip.VideoFps + '_' + $targetClip.AudioSampleRate).Replace('/', '_').Replace([string][char]92, '_');
+        $suffixSafe = ($videoCodec.ToLowerInvariant() + '_' + $targetClip.VideoFps + '_' + $targetClip.AudioSampleRate).Replace('/', '_').Replace([string][char]92, '_');
         $timeBaseParts = @($targetClip.VideoTimeBase -split '/');
         $targetTimebase = $targetClip.VideoTimeBase;
         if ($timeBaseParts.Count -gt 1 -and -not [string]::IsNullOrEmpty($timeBaseParts[1])) { $targetTimebase = $timeBaseParts[1] }
@@ -620,11 +620,13 @@ try {
             Wait-Enter-Key;
             Write-Host ('正在转码视频，目标分辨率：' + $targetClip.VideoWidth + 'x' + $targetClip.VideoHeight + '，视频编码：' + $targetClip.VideoCodecAll + ' ' + $targetClip.VideoFps + '，音频编码：' + $targetClip.AudioCodecAll + ' ' + $targetClip.AudioSampleRate + ' ' + $targetClip.VideoTimeBase);
             foreach ($clip in $probeList) {
-                $transcoded = [System.IO.Path]::Combine($workingDir, [System.IO.Path]::GetFileNameWithoutExtension($clip.Name) + '_h264_' + $suffixSafe + '.mp4');
+                $transcoded = [System.IO.Path]::Combine($workingDir, [System.IO.Path]::GetFileNameWithoutExtension($clip.Name) + '_' + $suffixSafe + '.mp4');
                 Write-Host ('重新编码视频："' + $clip.Path + '" - "' + $transcoded + '"');
                 if (-not [System.IO.File]::Exists($transcoded)) {
                     $ffmpegArgs = [System.Collections.Generic.List[string]]::new();
-                    $ffmpegArgs.AddRange([string[]]@('-i', $clip.Path, '-vf', $scaleFilter, '-video_track_timescale', $targetTimebase, '-c:v', 'libx264', '-r', $targetClip.VideoFps, '-c:a'));
+                    $ffmpegArgs.AddRange([string[]]@('-i', $clip.Path, '-vf', $scaleFilter, '-video_track_timescale', $targetTimebase, '-c:v'));
+                    $ffmpegArgs.AddRange([string[]]$targetVideoArgs.ToArray());
+                    $ffmpegArgs.AddRange([string[]]@('-r', $targetClip.VideoFps, '-c:a'));
                     $ffmpegArgs.AddRange([string[]]$targetAudioArgs.ToArray());
                     $ffmpegArgs.AddRange([string[]]@('-ar', $targetClip.AudioSampleRate, '-map_metadata', '-1', '-movflags', '+faststart', $transcoded));
                     [void](Invoke-FFmpeg -ArgList $ffmpegArgs.ToArray());
@@ -662,7 +664,7 @@ try {
                     }
                     $videoFileList.Add((Format-Concat-Line -FilePath $transcoded));
                 } elseif (-not $clip.AudioConsistent) {
-                    Write-Host ('重新编码视频："' + $clip.Path + '" - "' + $transcoded + '"');
+                    Write-Host ('重新编码音频："' + $clip.Path + '" - "' + $transcoded + '"');
                     if (-not [System.IO.File]::Exists($transcoded)) {
                         $ffmpegArgs = [System.Collections.Generic.List[string]]::new();
                         $ffmpegArgs.AddRange([string[]]@('-i', $clip.Path, '-c:v', 'copy', '-c:a'));
