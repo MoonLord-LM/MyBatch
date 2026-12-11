@@ -185,3 +185,6 @@ temp
 *.toml
 *.MIN.PS1
 *.min.ps1
+
+# Local Files
+LOCAL.md
