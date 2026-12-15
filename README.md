@@ -9,21 +9,14 @@ A collection of commonly used Windows Batch scripts
 
 | 目录 | 功能分类 | 说明 |
 | --- | --- | --- |
-| [gui](https://github.com/MoonLord-LM/MyBatch/tree/master/gui) | [窗体程序](#窗体程序) | 任务批量管理 |
 | [console/file](https://github.com/MoonLord-LM/MyBatch/tree/master/console/file) | [文件处理](#文件处理) | 压缩解压、加密解密、打包加壳、文件去重、生成文件列表等 |
-| [console/git](https://github.com/MoonLord-LM/MyBatch/tree/master/console/git) | [代码管理](#代码管理) | Git 设置优化、命令行批量操作等 |
+| [console/git](https://github.com/MoonLord-LM/MyBatch/tree/master/console/git) | [代码管理](#代码管理) | Git 设置优化、差异导出、文件彻底删除、命令行批量操作等 |
 | [console/media](https://github.com/MoonLord-LM/MyBatch/tree/master/console/media) | [多媒体工具](#多媒体工具) | 视频合并、切片、转码、AI 放大插帧、封面管理、字幕管理、批量重命名等 |
 | [console/server](https://github.com/MoonLord-LM/MyBatch/tree/master/console/server) | [网络服务](#网络服务) | 内网穿透、本地文件服务器等 |
 | [console/system](https://github.com/MoonLord-LM/MyBatch/tree/master/console/system) | [系统优化](#系统优化) | 垃圾清理、缓存清理等 |
+| [gui](https://github.com/MoonLord-LM/MyBatch/tree/master/gui) | [窗体程序](#窗体程序) | 任务批量管理 |
 
 ## [脚本清单]
-
-### 窗体程序
-
-| 脚本 / 文件 | 说明 |
-| --- | --- |
-| [MyBatchTask 任务管理.ps1](https://github.com/MoonLord-LM/MyBatch/blob/master/gui/MyBatchTask%20任务管理.ps1) | 图形化界面的任务批量管理工具 |
-| [精简 ps1 代码.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/gui/精简%20ps1%20代码.bat) | 精简 ps1 脚本文件，移除多余的注释和空行 |
 
 ### 文件处理
 
@@ -177,17 +170,24 @@ A collection of commonly used Windows Batch scripts
 | [修改 hosts 文件.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/system/修改%20hosts%20文件.bat) | 用记事本打开系统 hosts 文件，编辑保存后自动刷新 DNS 缓存 |
 | [重启桌面进程.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/system/重启桌面进程.bat) | 重启 Windows 资源管理器进程 |
 
+### 窗体程序
+
+| 脚本 / 文件 | 说明 |
+| --- | --- |
+| [MyBatchTask 任务管理.ps1](https://github.com/MoonLord-LM/MyBatch/blob/master/gui/MyBatchTask%20任务管理.ps1) | 图形化界面的任务批量管理工具 |
+| [精简 ps1 代码.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/gui/精简%20ps1%20代码.bat) | 精简 ps1 脚本文件，移除多余的注释和空行 |
+
 ## [工程结构]
 
 ```
 MyBatch/
-├── gui/              # 窗体程序
 ├── console/
 │   ├── file/         # 文件处理
 │   ├── git/          # 代码仓库
 │   ├── media/        # 多媒体工具
 │   ├── server/       # 网络服务
 │   └── system/       # 系统优化
+├── gui/              # 窗体程序
 ├── example/          # 零散示例脚本
 ├── LLM.md            # 提示信息
 ├── README.md         # 工程说明
