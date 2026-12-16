@@ -105,7 +105,7 @@ for %%i in ("!input_file!") do (
     if exist "!output_path!" (
         echo 输出压缩包已存在："!output_path!"，跳过不处理
     ) else (
-        "!seven_zip!" a !zip_params! -si"!out_name!" "!output_path!" < "!input_file!" >nul
+        "!seven_zip!" a !zip_params! -y "!output_path!" "!input_file!"
         if !errorlevel! equ 0 (
             for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:output_path)).Length } catch { -1 }"') do set "file_size=%%s"
             echo 压缩成功："!output_path!"，大小：!file_size! 字节
