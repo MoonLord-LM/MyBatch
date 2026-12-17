@@ -54,6 +54,8 @@ A collection of commonly used Windows Batch scripts
 | [文件压缩 - exe 最佳.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/file/文件压缩%20-%20exe%20最佳.bat) | 压缩为自解压 exe（最佳压缩比率） |
 | [文件压缩 - zip 存储.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/file/文件压缩%20-%20zip%20存储.bat) | 压缩为 zip（最快读取速度） |
 | [文件压缩 - zip 最佳.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/file/文件压缩%20-%20zip%20最佳.bat) | 压缩为 zip（最佳压缩比率） |
+| [文件压缩 - gz 存储.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/file/文件压缩%20-%20gz%20存储.bat) | 单文件压缩为 gz（最快读取速度，结果可复现） |
+| [文件压缩 - gz 最佳.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/file/文件压缩%20-%20gz%20最佳.bat) | 单文件压缩为 gz（最佳压缩比率，结果可复现） |
 | [文件重复清理 - 仅比对大小.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/file/文件重复清理%20-%20仅比对大小.bat) | 仅按文件名称和大小比对去重，清理重复文件 |
 | [文件重复清理 - 快速版.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/file/文件重复清理%20-%20快速版.bat) | 清理重复文件，使用 EveryThing 加速 |
 | [文件重复清理.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/file/文件重复清理.bat) | 清理重复文件 |
