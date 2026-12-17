@@ -33,7 +33,7 @@
 #     command / arguments / workingDirectory 三个字段都支持 %SystemRoot% 这类环境变量，运行时自动展开
 #
 # 运行方式：
-#     powershell -NoProfile -ExecutionPolicy Bypass -File "任务管理 MyBatchTask.ps1"
+#     powershell -NoProfile -ExecutionPolicy Bypass -File "MyBatchTask 任务管理.ps1"
 #
 # 代码结构：
 #     1: 通用基础设置

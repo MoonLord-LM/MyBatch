@@ -54,7 +54,7 @@ set "input_file=!param1_path!"
         if !errorlevel! neq 0 (
             echo 无输入，退出脚本
             echo.
-            exit /b 1
+            exit /b 0
         )
         echo.
     )
@@ -136,6 +136,9 @@ powershell -NoProfile -Command ^
     "Write-Host '加密完成' -ForegroundColor Green"
 if !errorlevel! neq 0 (
     echo 加密失败
+    echo.
+    pause
+    exit /b 1
 ) else (
     for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:output_file)).Length } catch { -1 }"') do set "file_size=%%s"
     echo 加密成功，大小：!file_size! 字节
