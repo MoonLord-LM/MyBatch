@@ -7,12 +7,18 @@ powershell -NoProfile -Command "Write-Host '[ !script_name_ext! ]' -ForegroundCo
 
 
 
-powershell -NoProfile -Command "Write-Host '本地 Cookie 文件为可选项，放到当前脚本所在文件夹即可被自动识别' -ForegroundColor Green"
-powershell -NoProfile -Command "Write-Host 'www.youtube.com_cookies.txt / www.acfun.cn_cookies.txt / www.bilibili.com_cookies.txt / x.com_cookies.txt' -ForegroundColor Green"
-powershell -NoProfile -Command "Write-Host '获取 Cookie 的插件如下' -ForegroundColor Green"
-powershell -NoProfile -Command "Write-Host 'https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc' -ForegroundColor Green"
-powershell -NoProfile -Command "Write-Host 'CDP 探测端口为 19222 和 9222，需浏览器已开启远程调试参数' -ForegroundColor Green"
-powershell -NoProfile -Command "Write-Host '--remote-debugging-port=19222' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '网页视频下载' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '支持输入视频链接单个下载，或者输入包含视频链接的 txt 文件路径批量下载' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '支持站点：' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '    YouTube / AcFun / Bilibili / X.com' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host 'Cookie 方案按优先级自动尝试：' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '    浏览器 CDP 端口 > 本地 Cookie 文件 > 无 Cookie' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '手动获取 Cookie 文件的插件：' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '    https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '本地 Cookie 文件，命名为：' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '    www.youtube.com_cookies.txt / www.acfun.cn_cookies.txt / www.bilibili.com_cookies.txt / x.com_cookies.txt' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '浏览器 CDP 探测端口为 19222 和 9222，需浏览器已开启远程调试参数：' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '    --remote-debugging-port=19222' -ForegroundColor Green"
 echo.
 
 
@@ -41,25 +47,6 @@ if !errorlevel! neq 0 (
 
 
 
-REM 支持输入视频链接单个下载，或者输入包含视频链接的 txt 文件路径批量下载
-REM 支持站点：YouTube / AcFun / Bilibili / X.com
-REM Cookie 方案按优先级自动尝试：CDP 浏览器实时 Cookie > 本地 Cookie 文件 > 无 Cookie
-
-REM 依赖的软件如下
-REM https://github.com/yt-dlp/yt-dlp
-REM https://github.com/FFmpeg/FFmpeg
-REM https://github.com/denoland/deno
-
-REM 本地 Cookie 文件为可选项，放到当前脚本所在文件夹即可被自动识别
-REM www.youtube.com_cookies.txt / www.acfun.cn_cookies.txt / www.bilibili.com_cookies.txt / x.com_cookies.txt
-REM 获取 Cookie 的插件如下
-REM https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc
-
-REM CDP 探测端口为 19222 和 9222，需浏览器已开启远程调试参数
-REM --remote-debugging-port=19222
-
-
-
 call :init
 goto :main_loop
 
@@ -68,6 +55,7 @@ goto :main_loop
 :init
     "!ytdlp_path!" --update
     "!ytdlp_path!" --rm-cache-dir
+    echo.
 exit /b 0
 
 
