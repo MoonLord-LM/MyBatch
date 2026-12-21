@@ -221,8 +221,7 @@ exit /b 0
 :select_cookie
     set "cookie_part="
     set "cookie_method="
-    set "cdp_cookie_dir=%temp%\MyBatch"
-    set "cdp_cookie_file=!cdp_cookie_dir!\webvideo_!site!_cookies.txt"
+    set "cdp_cookie_file=%temp%\MyBatch_%random%_%random%_%random%_%random%.tmp"
 
     REM YouTube 登录态依赖 google.com 的账号 Cookie，X.com 部分依赖 twitter.com
     set "cdp_domains=!host!"
@@ -230,7 +229,6 @@ exit /b 0
     if "!site!"=="x" set "cdp_domains=x.com,twitter.com"
 
     REM 方案 1：尝试从本地浏览器的 CDP 端口实时读取 Cookie
-    if not exist "!cdp_cookie_dir!" ( mkdir "!cdp_cookie_dir!" )
     set "cdp_host_url=!cdp_domains!"
     set "cdp_cookie_path=!cdp_cookie_file!"
     call :try_cdp
