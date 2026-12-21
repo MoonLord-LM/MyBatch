@@ -1,6 +1,8 @@
 # Executable files
 Video2X
 video2x
+_INTERNAL
+_internal
 *.EXE
 *.exe
 *.DLL
