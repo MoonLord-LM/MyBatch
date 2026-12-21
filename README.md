@@ -143,6 +143,7 @@ A collection of commonly used Windows Batch scripts
 | [图片重命名 - 改为 QQ截图 + 修改时间.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/media/图片重命名%20-%20改为%20QQ截图%20+%20修改时间.bat) | 按 QQ 截图规则重命名图片 |
 | [图片重命名 - 改为 Screenshot + 截屏时间.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/media/图片重命名%20-%20改为%20Screenshot%20+%20截屏时间.bat) | 按 Screenshot 规则重命名图片 |
 | [图片重命名 - 改为 拍摄时间序号.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/media/图片重命名%20-%20改为%20拍摄时间序号.bat) | 按拍摄时间 + 序号重命名图片 |
+| [网页视频下载.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/media/网页视频下载.bat) | 下载 YouTube / AcFun / Bilibili / X.com 视频 |
 | [音频封面导出.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/media/音频封面导出.bat) | 提取音频封面图 |
 | [音频封面嵌入.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/media/音频封面嵌入.bat) | 嵌入封面到音频 |
 | [音频封面移除.bat](https://github.com/MoonLord-LM/MyBatch/blob/master/console/media/音频封面移除.bat) | 移除音频封面 |
