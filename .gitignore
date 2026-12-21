@@ -3,6 +3,8 @@ Video2X
 video2x
 _INTERNAL
 _internal
+YT-DLP-PLUGINS
+yt-dlp-plugins
 *.EXE
 *.exe
 *.DLL
@@ -190,6 +192,3 @@ temp
 
 # Local Files
 LOCAL.md
-
-# Local Directories
-console/media/yt-dlp-plugins/
