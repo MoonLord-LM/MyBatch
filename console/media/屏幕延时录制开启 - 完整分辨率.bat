@@ -116,7 +116,7 @@ exit /b 0
 
 -----BEGIN POWERSHELL CODE-----
 [System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;
-$PID | Out-File -FilePath $env:pid_file -Encoding UTF8;
+[System.IO.File]::WriteAllText($env:pid_file, "$PID", [System.Text.UTF8Encoding]::new($false));
 $pipe = [System.IO.Pipes.NamedPipeServerStream]::new($env:pipe_name, [System.IO.Pipes.PipeDirection]::In);
 $psi = [System.Diagnostics.ProcessStartInfo]::new();
 $psi.FileName = $env:ffmpeg_path;
