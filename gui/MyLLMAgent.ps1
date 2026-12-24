@@ -7,18 +7,17 @@
 #     只提供 4 个基础工具：read_file、write_file、run_file、sub_agent
 #     支持文件读取与局部校验替换、本地程序执行、同步/异步子 Agent 任务
 #     WinForms 界面支持类浏览器多页签、多对话并行执行、消息队列（插队/编辑/放弃）
-#     默认自动识别 .codebuddy\models.json 中的模型（使用对应接口地址和 Key）；也可手动配置 v1 接口、获取/选择/输入模型并保存
+#     直接读取 CodeBuddy 配置文件 .codebuddy\models.json 中的模型（使用对应接口地址和 Key）
 #
 # 配置文件：
-#     MyLLMAgent.config.json（脚本同目录，可选，可在界面“设置”中保存）
-#     环境变量：MYLLM_AGENT_BASE_URL / MYLLM_AGENT_API_KEY / MYLLM_AGENT_MODEL / MYLLM_AGENT_WORKING_DIRECTORY
-#     同时兼容：OPENAI_BASE_URL / OPENAI_API_KEY / OPENAI_MODEL
-#     命令行参数优先级最高：-BaseUrl / -ApiKey / -Model / -WorkingDirectory
-#     配置字段：modelSource（auto=自动识别 .codebuddy/models.json，manual=手动配置接口）
-#               baseUrl（以 /v1 结尾的地址）/ apiKey / model / workingDirectory
-#               requestTimeoutSeconds=300 / runTimeoutSeconds=600
-#               maxToolRounds=20 / maxHistoryTurns=8 / maxToolOutputChars=8000 / maxFileReadChars=50000
-#               maxSubAgentDepth=2 / maxSubAgents=8
+#     直接使用 CodeBuddy 配置文件：%USERPROFILE%\.codebuddy\models.json（可用环境变量 MYLLM_AGENT_MODELS_JSON 或参数 -ModelsJson 指定）
+#     修改配置时直接编辑该配置文件，界面右上角「刷新」或「全局设置」中重新加载即可生效，程序不会写入该文件
+#     模型字段：models[].id / url / apiKey / name / desc
+#     可选 Agent 字段：agent.workingDirectory / agent.model，以及 requestTimeoutSeconds=300 / runTimeoutSeconds=600
+#                      maxToolRounds=20 / maxHistoryTurns=8 / maxToolOutputChars=8000 / maxFileReadChars=50000
+#                      maxSubAgentDepth=2 / maxSubAgents=8
+#     环境变量：MYLLM_AGENT_MODELS_JSON / MYLLM_AGENT_WORKING_DIRECTORY / MYLLM_AGENT_MODEL
+#     命令行参数：-ModelsJson / -WorkingDirectory / -Model
 #
 # 运行方式：
 #     powershell -NoProfile -ExecutionPolicy Bypass -File "MyLLMAgent.ps1"
@@ -31,8 +30,6 @@
 #     5: 程序启动
 
 param(
-    [string]$BaseUrl = '',
-    [string]$ApiKey = '',
     [string]$Model = '',
     [string]$WorkingDirectory = '',
     [string]$ModelsJson = ''
@@ -145,20 +142,17 @@ try {
 # ———————————————————————————————— 2: 程序全局设置 ————————————————————————————————
 
 try {
-    # 配置文件路径
-    $script:configFilePath = [System.IO.Path]::Combine($scriptDirectory, 'MyLLMAgent.config.json')
-
-    # CodeBuddy 模型列表文件路径（默认自动识别，可由环境变量或命令行参数覆盖）
+    # CodeBuddy 配置文件路径（直接复用 CodeBuddy 的模型配置文件，可由环境变量或命令行参数覆盖）
     $userProfileDir = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::UserProfile)
     if ([string]::IsNullOrWhiteSpace($userProfileDir)) { $userProfileDir = [string]$env:USERPROFILE }
-    $script:modelsJsonPath = [System.IO.Path]::Combine($userProfileDir, '.codebuddy', 'models.json')
+    $script:configFilePath = [System.IO.Path]::Combine($userProfileDir, '.codebuddy', 'models.json')
     $envModelsJson = [System.Environment]::GetEnvironmentVariable('MYLLM_AGENT_MODELS_JSON')
-    if (-not [string]::IsNullOrWhiteSpace($envModelsJson)) { $script:modelsJsonPath = $envModelsJson.Trim() }
-    if (-not [string]::IsNullOrWhiteSpace($ModelsJson)) { $script:modelsJsonPath = $ModelsJson.Trim() }
+    if (-not [string]::IsNullOrWhiteSpace($envModelsJson)) { $script:configFilePath = $envModelsJson.Trim() }
+    if (-not [string]::IsNullOrWhiteSpace($ModelsJson)) { $script:configFilePath = $ModelsJson.Trim() }
+    $script:modelsJsonPath = $script:configFilePath
 
-    # 默认配置
+    # 默认配置（可选 Agent 设置写在配置文件的 agent 字段中）
     $script:defaultConfig = @{
-        modelSource = 'auto'
         baseUrl = 'http://127.0.0.1:1234/v1'
         apiKey = ''
         model = ''
@@ -172,112 +166,113 @@ try {
         maxSubAgentDepth = 2
         maxSubAgents = 8
     }
-    $script:agentConfig = @{}
-    foreach ($configKey in $script:defaultConfig.Keys) {
-        $script:agentConfig[$configKey] = $script:defaultConfig[$configKey]
-    }
-    $script:configLoadError = ''
 
-    # 读取本地配置文件（可选）
-    if ([System.IO.File]::Exists($script:configFilePath)) {
+    # 读取 CodeBuddy 配置文件中的可选 agent 字段，文件不存在或读取失败时使用默认值
+    function Read-Agent-ConfigFile {
+        param([string]$ConfigPath)
+
+        $config = @{}
+        foreach ($configKey in $script:defaultConfig.Keys) {
+            $config[$configKey] = $script:defaultConfig[$configKey]
+        }
+        if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
+            return @{ ok = $false; config = $config; error = '配置文件路径为空' }
+        }
+        if (-not [System.IO.File]::Exists($ConfigPath)) {
+            return @{ ok = $false; config = $config; error = '文件不存在' }
+        }
         try {
-            $configText = [System.IO.File]::ReadAllText($script:configFilePath, $workingEncoding)
-            if (-not [string]::IsNullOrWhiteSpace($configText)) {
-                $configObject = $configText | ConvertFrom-Json
-                if ($null -ne $configObject) {
-                    $configHasModelSource = $false
-                    foreach ($configProperty in $configObject.PSObject.Properties) {
-                        $configKey = [string]$configProperty.Name
-                        if ($configKey -eq 'modelSource' -and -not [string]::IsNullOrWhiteSpace([string]$configProperty.Value)) {
-                            $configHasModelSource = $true
+            $configText = [System.IO.File]::ReadAllText($ConfigPath, $workingEncoding)
+            if ([string]::IsNullOrWhiteSpace($configText)) {
+                return @{ ok = $false; config = $config; error = '文件内容为空' }
+            }
+            $configObject = $configText | ConvertFrom-Json
+            if ($null -eq $configObject) {
+                return @{ ok = $false; config = $config; error = '文件内容无效' }
+            }
+            $agentObject = $null
+            foreach ($configProperty in $configObject.PSObject.Properties) {
+                if ([string]$configProperty.Name -eq 'agent' -and $null -ne $configProperty.Value) {
+                    $agentObject = $configProperty.Value
+                    break
+                }
+            }
+            if ($null -ne $agentObject) {
+                foreach ($configProperty in $agentObject.PSObject.Properties) {
+                    $configKey = [string]$configProperty.Name
+                    if (-not $config.ContainsKey($configKey)) { continue }
+                    if ($null -eq $configProperty.Value) { continue }
+                    $defaultValue = $config[$configKey]
+                    if ($defaultValue -is [int]) {
+                        $parsedInt = 0
+                        if ([int]::TryParse([string]$configProperty.Value, [ref]$parsedInt)) {
+                            $config[$configKey] = $parsedInt
                         }
-                        if (-not $script:agentConfig.ContainsKey($configKey)) { continue }
-                        if ($null -eq $configProperty.Value) { continue }
-                        $defaultValue = $script:agentConfig[$configKey]
-                        if ($defaultValue -is [int]) {
-                            $parsedInt = 0
-                            if ([int]::TryParse([string]$configProperty.Value, [ref]$parsedInt)) {
-                                $script:agentConfig[$configKey] = $parsedInt
-                            }
-                        } elseif ($defaultValue -is [double]) {
-                            $parsedDouble = 0.0
-                            if ([double]::TryParse([string]$configProperty.Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedDouble)) {
-                                $script:agentConfig[$configKey] = $parsedDouble
-                            }
-                        } else {
-                            $script:agentConfig[$configKey] = [string]$configProperty.Value
+                    } elseif ($defaultValue -is [double]) {
+                        $parsedDouble = 0.0
+                        if ([double]::TryParse([string]$configProperty.Value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedDouble)) {
+                            $config[$configKey] = $parsedDouble
                         }
-                    }
-                    # 兼容旧配置文件（没有 modelSource 字段）：存在自定义接口信息时按手动配置处理
-                    if (-not $configHasModelSource) {
-                        $hasLegacyManual = (([string]$script:agentConfig['baseUrl'] -ne [string]$script:defaultConfig['baseUrl']) -or
-                            (-not [string]::IsNullOrWhiteSpace([string]$script:agentConfig['apiKey'])) -or
-                            (-not [string]::IsNullOrWhiteSpace([string]$script:agentConfig['model'])))
-                        if ($hasLegacyManual) { $script:agentConfig['modelSource'] = 'manual' }
+                    } else {
+                        $config[$configKey] = [string]$configProperty.Value
                     }
                 }
             }
+            return @{ ok = $true; config = $config; error = '' }
         } catch {
-            $script:configLoadError = $_.Exception.Message
+            return @{ ok = $false; config = $config; error = ('解析失败: ' + $_.Exception.Message) }
         }
     }
 
-    # 环境变量覆盖配置文件（接口相关覆盖会切换到手动配置模式）
-    $manualOverrideRequested = $false
-    $envConfigMap = [ordered]@{
-        baseUrl = @('MYLLM_AGENT_BASE_URL', 'OPENAI_BASE_URL')
-        apiKey = @('MYLLM_AGENT_API_KEY', 'OPENAI_API_KEY')
-        model = @('MYLLM_AGENT_MODEL', 'OPENAI_MODEL')
-        workingDirectory = @('MYLLM_AGENT_WORKING_DIRECTORY')
-    }
-    foreach ($configKey in $envConfigMap.Keys) {
-        foreach ($envName in $envConfigMap[$configKey]) {
-            $envValue = [System.Environment]::GetEnvironmentVariable($envName)
-            if (-not [string]::IsNullOrWhiteSpace($envValue)) {
-                $script:agentConfig[$configKey] = $envValue.Trim()
-                if (@('baseUrl', 'apiKey', 'model') -contains $configKey) { $manualOverrideRequested = $true }
-                break
-            }
+    # 规范化配置：解析工作目录并限制数值范围
+    function Normalize-Agent-Config {
+        param([hashtable]$Config)
+
+        $Config['baseUrl'] = ConvertTo-NormalizedBaseUrl -BaseUrl ([string]$Config['baseUrl'])
+        $workingDirText = [System.Environment]::ExpandEnvironmentVariables([string]$Config['workingDirectory'])
+        if ([string]::IsNullOrWhiteSpace($workingDirText)) { $workingDirText = $scriptDirectory }
+        if (-not [System.IO.Path]::IsPathRooted($workingDirText)) {
+            $workingDirText = [System.IO.Path]::Combine($scriptDirectory, $workingDirText)
         }
+        try { $workingDirText = [System.IO.Path]::GetFullPath($workingDirText) } catch { }
+        if (-not [System.IO.Directory]::Exists($workingDirText)) { $workingDirText = $scriptDirectory }
+        $Config['workingDirectory'] = $workingDirText
+
+        if ([int]$Config['requestTimeoutSeconds'] -lt 5) { $Config['requestTimeoutSeconds'] = 5 }
+        if ([int]$Config['maxToolRounds'] -lt 1) { $Config['maxToolRounds'] = 1 }
+        if ([int]$Config['maxToolRounds'] -gt 100) { $Config['maxToolRounds'] = 100 }
+        if ([int]$Config['maxHistoryTurns'] -lt 1) { $Config['maxHistoryTurns'] = 1 }
+        if ([int]$Config['maxHistoryTurns'] -gt 100) { $Config['maxHistoryTurns'] = 100 }
+        if ([int]$Config['maxToolOutputChars'] -lt 1000) { $Config['maxToolOutputChars'] = 1000 }
+        if ([int]$Config['maxToolOutputChars'] -gt 100000) { $Config['maxToolOutputChars'] = 100000 }
+        if ([int]$Config['maxFileReadChars'] -lt [int]$Config['maxToolOutputChars']) { $Config['maxFileReadChars'] = [int]$Config['maxToolOutputChars'] }
+        if ([int]$Config['maxFileReadChars'] -gt 500000) { $Config['maxFileReadChars'] = 500000 }
+        if ([int]$Config['runTimeoutSeconds'] -lt 1) { $Config['runTimeoutSeconds'] = 1 }
+        if ([int]$Config['runTimeoutSeconds'] -gt 3600) { $Config['runTimeoutSeconds'] = 3600 }
+        if ([int]$Config['maxSubAgentDepth'] -lt 1) { $Config['maxSubAgentDepth'] = 1 }
+        if ([int]$Config['maxSubAgentDepth'] -gt 5) { $Config['maxSubAgentDepth'] = 5 }
+        if ([int]$Config['maxSubAgents'] -lt 1) { $Config['maxSubAgents'] = 1 }
+        if ([int]$Config['maxSubAgents'] -gt 16) { $Config['maxSubAgents'] = 16 }
     }
 
-    # 命令行参数覆盖环境变量
-    if (-not [string]::IsNullOrWhiteSpace($BaseUrl)) { $script:agentConfig['baseUrl'] = $BaseUrl.Trim(); $manualOverrideRequested = $true }
-    if (-not [string]::IsNullOrWhiteSpace($ApiKey)) { $script:agentConfig['apiKey'] = $ApiKey.Trim(); $manualOverrideRequested = $true }
-    if (-not [string]::IsNullOrWhiteSpace($Model)) { $script:agentConfig['model'] = $Model.Trim(); $manualOverrideRequested = $true }
-    if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) { $script:agentConfig['workingDirectory'] = $WorkingDirectory.Trim() }
-
-    $modelSourceText = ([string]$script:agentConfig['modelSource']).Trim().ToLowerInvariant()
-    if ($modelSourceText -ne 'manual') { $modelSourceText = 'auto' }
-    if ($manualOverrideRequested) { $modelSourceText = 'manual' }
-    $script:agentConfig['modelSource'] = $modelSourceText
-
-    # 规范化基础配置
-    $script:agentConfig['baseUrl'] = ConvertTo-NormalizedBaseUrl -BaseUrl ([string]$script:agentConfig['baseUrl'])
-    $workingDirText = [System.Environment]::ExpandEnvironmentVariables([string]$script:agentConfig['workingDirectory'])
-    if ([string]::IsNullOrWhiteSpace($workingDirText)) { $workingDirText = $scriptDirectory }
-    if (-not [System.IO.Path]::IsPathRooted($workingDirText)) {
-        $workingDirText = [System.IO.Path]::Combine($scriptDirectory, $workingDirText)
+    # 读取配置文件并应用环境变量、命令行参数覆盖
+    function Get-Agent-ConfigFromFile {
+        $readResult = Read-Agent-ConfigFile -ConfigPath $script:configFilePath
+        $config = $readResult['config']
+        $envWorkingDirectory = [System.Environment]::GetEnvironmentVariable('MYLLM_AGENT_WORKING_DIRECTORY')
+        if (-not [string]::IsNullOrWhiteSpace($envWorkingDirectory)) { $config['workingDirectory'] = $envWorkingDirectory.Trim() }
+        $envModel = [System.Environment]::GetEnvironmentVariable('MYLLM_AGENT_MODEL')
+        if (-not [string]::IsNullOrWhiteSpace($envModel)) { $config['model'] = $envModel.Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) { $config['workingDirectory'] = $WorkingDirectory.Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($Model)) { $config['model'] = $Model.Trim() }
+        Normalize-Agent-Config -Config $config
+        $readResult['config'] = $config
+        return $readResult
     }
-    try { $workingDirText = [System.IO.Path]::GetFullPath($workingDirText) } catch { }
-    if (-not [System.IO.Directory]::Exists($workingDirText)) { $workingDirText = $scriptDirectory }
-    $script:agentConfig['workingDirectory'] = $workingDirText
 
-    if ([int]$script:agentConfig['requestTimeoutSeconds'] -lt 5) { $script:agentConfig['requestTimeoutSeconds'] = 5 }
-    if ([int]$script:agentConfig['maxToolRounds'] -lt 1) { $script:agentConfig['maxToolRounds'] = 1 }
-    if ([int]$script:agentConfig['maxToolRounds'] -gt 100) { $script:agentConfig['maxToolRounds'] = 100 }
-    if ([int]$script:agentConfig['maxHistoryTurns'] -lt 1) { $script:agentConfig['maxHistoryTurns'] = 1 }
-    if ([int]$script:agentConfig['maxHistoryTurns'] -gt 100) { $script:agentConfig['maxHistoryTurns'] = 100 }
-    if ([int]$script:agentConfig['maxToolOutputChars'] -lt 1000) { $script:agentConfig['maxToolOutputChars'] = 1000 }
-    if ([int]$script:agentConfig['maxToolOutputChars'] -gt 100000) { $script:agentConfig['maxToolOutputChars'] = 100000 }
-    if ([int]$script:agentConfig['maxFileReadChars'] -lt [int]$script:agentConfig['maxToolOutputChars']) { $script:agentConfig['maxFileReadChars'] = [int]$script:agentConfig['maxToolOutputChars'] }
-    if ([int]$script:agentConfig['maxFileReadChars'] -gt 500000) { $script:agentConfig['maxFileReadChars'] = 500000 }
-    if ([int]$script:agentConfig['runTimeoutSeconds'] -lt 1) { $script:agentConfig['runTimeoutSeconds'] = 1 }
-    if ([int]$script:agentConfig['runTimeoutSeconds'] -gt 3600) { $script:agentConfig['runTimeoutSeconds'] = 3600 }
-    if ([int]$script:agentConfig['maxSubAgentDepth'] -lt 1) { $script:agentConfig['maxSubAgentDepth'] = 1 }
-    if ([int]$script:agentConfig['maxSubAgentDepth'] -gt 5) { $script:agentConfig['maxSubAgentDepth'] = 5 }
-    if ([int]$script:agentConfig['maxSubAgents'] -lt 1) { $script:agentConfig['maxSubAgents'] = 1 }
-    if ([int]$script:agentConfig['maxSubAgents'] -gt 16) { $script:agentConfig['maxSubAgents'] = 16 }
+    $initialConfigResult = Get-Agent-ConfigFromFile
+    $script:agentConfig = $initialConfigResult['config']
+    $script:configLoadError = if ($initialConfigResult['ok']) { '' } else { [string]$initialConfigResult['error'] }
 } catch {
     Handle-Exception $_
     pause
@@ -2403,41 +2398,111 @@ try {
 # ———————————————————————————————— 4: 窗体界面绘制 ————————————————————————————————
 
 try {
-    # 颜色与字体
-    $colorAccent = [System.Drawing.Color]::FromArgb(91, 155, 213)
-    $colorAccentDark = [System.Drawing.Color]::FromArgb(62, 125, 183)
-    $colorAccentDarker = [System.Drawing.Color]::FromArgb(45, 105, 160)
-    $colorBackground = [System.Drawing.Color]::FromArgb(248, 249, 250)
-    $colorPanel = [System.Drawing.Color]::FromArgb(241, 243, 245)
-    $colorButtonHover = [System.Drawing.Color]::FromArgb(226, 228, 230)
-    $colorButtonDown = [System.Drawing.Color]::FromArgb(206, 208, 210)
-    $colorBorder = [System.Drawing.Color]::FromArgb(222, 226, 230)
-    $colorText = [System.Drawing.Color]::FromArgb(45, 55, 65)
-    $colorMuted = [System.Drawing.Color]::FromArgb(108, 117, 125)
-    $colorUser = [System.Drawing.Color]::FromArgb(25, 118, 210)
-    $colorAssistant = [System.Drawing.Color]::FromArgb(46, 125, 50)
-    $colorNotice = [System.Drawing.Color]::FromArgb(196, 120, 20)
-    $colorError = [System.Drawing.Color]::FromArgb(198, 40, 40)
-    $colorStop = [System.Drawing.Color]::FromArgb(217, 83, 79)
-    $colorStopDark = [System.Drawing.Color]::FromArgb(196, 65, 61)
-    $colorStopDarker = [System.Drawing.Color]::FromArgb(172, 50, 47)
-    $colorDragHighlight = [System.Drawing.Color]::FromArgb(222, 235, 247)
+    # 颜色与字体（参考 moonlord.cc LLM 代理页面的浅色卡片风格）
+    $colorAccent = [System.Drawing.Color]::FromArgb(131, 135, 229)
+    $colorAccentDark = [System.Drawing.Color]::FromArgb(110, 114, 212)
+    $colorAccentDarker = [System.Drawing.Color]::FromArgb(91, 95, 192)
+    $colorAccentStart = [System.Drawing.Color]::FromArgb(107, 160, 234)
+    $colorAccentEnd = [System.Drawing.Color]::FromArgb(155, 111, 224)
+    $colorBackground = [System.Drawing.Color]::FromArgb(250, 250, 250)
+    $colorTopBar = [System.Drawing.Color]::FromArgb(238, 243, 253)
+    $colorPanel = [System.Drawing.Color]::FromArgb(247, 248, 250)
+    $colorCardBorder = [System.Drawing.Color]::FromArgb(230, 233, 239)
+    $colorBorderSoft = [System.Drawing.Color]::FromArgb(232, 235, 240)
+    $colorButtonHover = [System.Drawing.Color]::FromArgb(243, 244, 246)
+    $colorButtonDown = [System.Drawing.Color]::FromArgb(233, 236, 241)
+    $colorBorder = [System.Drawing.Color]::FromArgb(225, 229, 234)
+    $colorText = [System.Drawing.Color]::FromArgb(31, 35, 40)
+    $colorTextStrong = [System.Drawing.Color]::FromArgb(48, 52, 59)
+    $colorMuted = [System.Drawing.Color]::FromArgb(122, 130, 141)
+    $colorMeta = [System.Drawing.Color]::FromArgb(140, 149, 159)
+    $colorUser = [System.Drawing.Color]::FromArgb(9, 105, 218)
+    $colorAssistant = [System.Drawing.Color]::FromArgb(89, 99, 110)
+    $colorNotice = [System.Drawing.Color]::FromArgb(154, 103, 0)
+    $colorSuccess = [System.Drawing.Color]::FromArgb(26, 127, 55)
+    $colorError = [System.Drawing.Color]::FromArgb(179, 38, 30)
+    $colorErrorBack = [System.Drawing.Color]::FromArgb(255, 245, 244)
+    $colorStop = [System.Drawing.Color]::FromArgb(179, 38, 30)
+    $colorStopDark = [System.Drawing.Color]::FromArgb(155, 31, 24)
+    $colorStopDarker = [System.Drawing.Color]::FromArgb(130, 25, 19)
+    $colorDragHighlight = [System.Drawing.Color]::FromArgb(238, 244, 253)
     $colorQueueItem = [System.Drawing.Color]::FromArgb(247, 248, 250)
-    $colorCodeBack = [System.Drawing.Color]::FromArgb(243, 245, 247)
+    $colorCodeBack = [System.Drawing.Color]::FromArgb(246, 248, 250)
     $colorCodeText = [System.Drawing.Color]::FromArgb(36, 41, 47)
+    $colorToolBack = [System.Drawing.Color]::FromArgb(247, 248, 250)
+    $colorToolText = [System.Drawing.Color]::FromArgb(89, 99, 110)
+    $colorUserBubble = [System.Drawing.Color]::FromArgb(247, 248, 250)
+    $colorTabText = [System.Drawing.Color]::FromArgb(58, 84, 124)
 
-    $mainFont = [System.Drawing.Font]::new('Microsoft YaHei', 10)
-    $smallFont = [System.Drawing.Font]::new('Microsoft YaHei', 9)
-    $sendFont = [System.Drawing.Font]::new('Microsoft YaHei', 10, [System.Drawing.FontStyle]::Bold)
-    $script:chatHeaderFont = [System.Drawing.Font]::new('Microsoft YaHei', 10, [System.Drawing.FontStyle]::Bold)
-    $script:chatBodyFont = [System.Drawing.Font]::new('Microsoft YaHei', 10)
-    $script:chatBoldFont = [System.Drawing.Font]::new('Microsoft YaHei', 10, [System.Drawing.FontStyle]::Bold)
-    $script:chatHeadingFont = [System.Drawing.Font]::new('Microsoft YaHei', 11, [System.Drawing.FontStyle]::Bold)
-    $script:chatSmallFont = [System.Drawing.Font]::new('Microsoft YaHei', 9)
+    $mainFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 10)
+    $smallFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 9)
+    $sendFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
+    $script:chatHeaderFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
+    $script:chatBodyFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 10)
+    $script:chatBoldFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 10, [System.Drawing.FontStyle]::Bold)
+    $script:chatHeadingFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
+    $script:chatSmallFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 9)
+    $script:chatMetaFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 8.5)
+    $script:chatToolFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 9, [System.Drawing.FontStyle]::Bold)
+    $script:chatWelcomeFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 16, [System.Drawing.FontStyle]::Bold)
     $script:codeFont = [System.Drawing.Font]::new('Consolas', 9.5)
-    $script:tabFont = [System.Drawing.Font]::new('Microsoft YaHei', 9)
-    $script:tabFontBold = [System.Drawing.Font]::new('Microsoft YaHei', 9, [System.Drawing.FontStyle]::Bold)
-    $script:tabCloseFont = [System.Drawing.Font]::new('Microsoft YaHei', 11)
+    $script:tabFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 9)
+    $script:tabFontBold = [System.Drawing.Font]::new('Microsoft YaHei UI', 9, [System.Drawing.FontStyle]::Bold)
+    $script:tabCloseFont = [System.Drawing.Font]::new('Microsoft YaHei UI', 11)
+
+    # 生成圆角矩形路径
+    function Get-Agent-RoundedPath {
+        param([int]$Width, [int]$Height, [int]$Radius)
+
+        $path = [System.Drawing.Drawing2D.GraphicsPath]::new()
+        if ($Width -le 0 -or $Height -le 0) { return $path }
+        $diameter = [Math]::Min([Math]::Min($Radius * 2, $Width), $Height)
+        if ($diameter -le 0) {
+            $path.AddRectangle([System.Drawing.Rectangle]::new(0, 0, $Width, $Height))
+            return $path
+        }
+        $path.AddArc([System.Drawing.Rectangle]::new(0, 0, $diameter, $diameter), 180, 90)
+        $path.AddArc([System.Drawing.Rectangle]::new($Width - $diameter, 0, $diameter, $diameter), 270, 90)
+        $path.AddArc([System.Drawing.Rectangle]::new($Width - $diameter, $Height - $diameter, $diameter, $diameter), 0, 90)
+        $path.AddArc([System.Drawing.Rectangle]::new(0, $Height - $diameter, $diameter, $diameter), 90, 90)
+        $path.CloseFigure()
+        return $path
+    }
+
+    # 把控件裁剪为圆角矩形
+    function Set-Agent-RoundedRegion {
+        param([System.Windows.Forms.Control]$Control, [int]$Radius)
+
+        if ($null -eq $Control -or $Control.IsDisposed) { return }
+        if ($Control.Width -le 0 -or $Control.Height -le 0) { return }
+        $path = Get-Agent-RoundedPath -Width $Control.Width -Height $Control.Height -Radius $Radius
+        $newRegion = [System.Drawing.Region]::new($path)
+        $oldRegion = $Control.Region
+        $Control.Region = $newRegion
+        if ($null -ne $oldRegion) { try { $oldRegion.Dispose() } catch { } }
+        $path.Dispose()
+    }
+
+    # 初始化白色圆角卡片（聊天区域、输入区域共用）
+    function Initialize-Agent-RoundedCard {
+        param([System.Windows.Forms.Panel]$Card, [int]$Radius = 18)
+
+        $Card.Tag = $Radius
+        $Card.Add_Resize({
+            param($EventSender, $EventArgs)
+            Set-Agent-RoundedRegion -Control $EventSender -Radius ([int]$EventSender.Tag)
+        })
+        $Card.Add_Paint({
+            param($EventSender, $PaintEventArgs)
+            $radius = [int]$EventSender.Tag
+            if ($EventSender.Width -le 2 -or $EventSender.Height -le 2) { return }
+            $graphics = $PaintEventArgs.Graphics
+            $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $path = Get-Agent-RoundedPath -Width ($EventSender.Width - 1) -Height ($EventSender.Height - 1) -Radius $radius
+            $pen = [System.Drawing.Pen]::new($colorCardBorder, 1)
+            try { $graphics.DrawPath($pen, $path) } finally { $pen.Dispose(); $path.Dispose() }
+        })
+    }
 
     # 运行期界面状态
     $script:sessions = @{}
@@ -2452,9 +2517,6 @@ try {
         apiKey = [string]$script:agentConfig['apiKey']
         model = [string]$script:agentConfig['model']
     }
-    $script:modelLoadNotice = ''
-    $script:modelLoading = $false
-    $script:modelLoadRuntime = $null
     $script:modelComboUpdating = $false
     $script:agentActiveTurnId = ''
     $script:agentActiveSessionId = ''
@@ -2469,7 +2531,6 @@ try {
     $script:refreshModelsButton = $null
     $script:statusLabel = $null
     $script:tokenLabel = $null
-    $script:subtitleLabel = $null
     $script:sendButton = $null
     $script:stopButton = $null
     $script:settingsButton = $null
@@ -2491,25 +2552,35 @@ try {
         return $script:sessions[$SessionId]
     }
 
-    # 保存当前配置到配置文件
-    function Save-Agent-ConfigFile {
-        param([hashtable]$Config)
+    # 按字体实际渲染宽度计算按钮宽度，适配系统缩放比例，避免文字被截断
+    function Get-Agent-TextButtonWidth {
+        param([string]$Text, [System.Drawing.Font]$Font, [int]$MinWidth)
 
-        $saveOrder = @(
-            'modelSource', 'baseUrl', 'apiKey', 'model', 'workingDirectory',
-            'requestTimeoutSeconds', 'maxToolRounds', 'maxHistoryTurns',
-            'maxToolOutputChars', 'maxFileReadChars', 'runTimeoutSeconds',
-            'maxSubAgentDepth', 'maxSubAgents'
-        )
-        $saveObject = [ordered]@{}
-        foreach ($saveKey in $saveOrder) {
-            $saveObject[$saveKey] = $Config[$saveKey]
-        }
-        $saveJson = ConvertTo-Json -InputObject $saveObject -Depth 10
-        [System.IO.File]::WriteAllText($script:configFilePath, $saveJson + "`r`n", $workingEncoding)
+        $measuredWidth = [System.Windows.Forms.TextRenderer]::MeasureText($Text, $Font).Width + 26
+        if ($measuredWidth -lt $MinWidth) { $measuredWidth = $MinWidth }
+        return $measuredWidth
     }
 
-    # 读取 .codebuddy/models.json 中的模型配置列表（默认自动识别来源）
+    # 重新读取 CodeBuddy 配置文件并同步到运行配置
+    function Reload-Agent-ConfigFromFile {
+        $reloadResult = Get-Agent-ConfigFromFile
+        $newConfig = $reloadResult['config']
+        $script:agentConfig = $newConfig
+        if (-not [string]::IsNullOrWhiteSpace([string]$newConfig['model'])) {
+            $script:selectedModel = [string]$newConfig['model']
+        }
+        $script:configLoadError = if ($reloadResult['ok']) { '' } else { [string]$reloadResult['error'] }
+        # 默认工作目录变更时，同步尚未单独设置目录的会话
+        foreach ($sessionId in @($script:sessionOrder.ToArray())) {
+            $existingSession = Get-Agent-Session -SessionId $sessionId
+            if ($null -ne $existingSession -and -not [bool]$existingSession['customWorkingDirectory']) {
+                $existingSession['workingDirectory'] = [string]$newConfig['workingDirectory']
+            }
+        }
+        return $reloadResult
+    }
+
+    # 读取 .codebuddy/models.json 中的模型配置列表
     function Get-Agent-ModelsJsonOptions {
         $jsonPath = $script:modelsJsonPath
         if ([string]::IsNullOrWhiteSpace($jsonPath)) {
@@ -2574,7 +2645,7 @@ try {
 
     # 应用选中的模型配置到当前运行配置
     function Set-Agent-ActiveModelOption {
-        param([hashtable]$Option, [switch]$Persist)
+        param([hashtable]$Option)
 
         if ($null -eq $Option) { return }
         $script:selectedModelOption = $Option
@@ -2583,10 +2654,6 @@ try {
         $script:activeModelConfig['apiKey'] = [string]$Option['apiKey']
         $script:activeModelConfig['model'] = [string]$Option['id']
         $script:agentConfig['model'] = [string]$Option['id']
-        if ($Persist) {
-            try { Save-Agent-ConfigFile -Config $script:agentConfig } catch { }
-        }
-        Update-Agent-HeaderInfo
     }
 
     # 用模型选项列表填充主界面下拉框
@@ -2612,7 +2679,7 @@ try {
             $script:modelComboUpdating = $false
         }
         if ($optionList.Count -gt 0) {
-            Set-Agent-ActiveModelOption -Option $optionList[$SelectedIndex] -Persist:$false
+            Set-Agent-ActiveModelOption -Option $optionList[$SelectedIndex]
         }
     }
 
@@ -2642,13 +2709,6 @@ try {
         return $autoResult
     }
 
-    # 把手动配置字段同步到当前运行配置
-    function Copy-AgentManualConfigToActive {
-        $script:activeModelConfig['baseUrl'] = [string]$script:agentConfig['baseUrl']
-        $script:activeModelConfig['apiKey'] = [string]$script:agentConfig['apiKey']
-        $script:activeModelConfig['model'] = [string]$script:agentConfig['model']
-    }
-
     # 判断对话历史是否已经滚动到底部（按垂直滚动条位置判断，兼容内容不足一屏的情况）
     function Test-ChatAtBottom {
         param([System.Windows.Forms.RichTextBox]$ChatBox)
@@ -2669,6 +2729,25 @@ try {
         return $true
     }
 
+    # 获取会话完整文本（包含已折叠的块内容）
+    function Get-Agent-SessionPlainText {
+        param([hashtable]$Session)
+
+        if ($null -eq $Session) { return '' }
+        $parts = New-Object System.Collections.Generic.List[string]
+        foreach ($block in @($Session['blocks'].ToArray())) {
+            if ($null -eq $block) { continue }
+            $header = [string]$block['title'] + '  ' + [string]$block['time']
+            $summary = [string]$block['summary']
+            if ([bool]$block['collapsible'] -and -not [string]::IsNullOrEmpty($summary)) { $header += '  ' + $summary }
+            $partText = $header
+            $bodyText = [string]$block['body']
+            if (-not [string]::IsNullOrEmpty($bodyText)) { $partText += "`n" + $bodyText }
+            $parts.Add($partText)
+        }
+        return ($parts -join "`n`n")
+    }
+
     # 导出指定会话对话文本
     function Export-Agent-SessionChat {
         param([string]$SessionId)
@@ -2677,6 +2756,8 @@ try {
         if ($null -eq $targetSession) { return }
         $targetBox = $targetSession['chatTextBox']
         if ($null -eq $targetBox -or $targetBox.IsDisposed -or $targetBox.TextLength -eq 0) { return }
+        $exportText = Get-Agent-SessionPlainText -Session $targetSession
+        if ([string]::IsNullOrEmpty($exportText)) { $exportText = $targetBox.Text }
         $saveDialog = [System.Windows.Forms.SaveFileDialog]::new()
         try {
             $saveDialog.Title = '导出当前对话'
@@ -2691,7 +2772,7 @@ try {
             }
             if ($saveDialog.ShowDialog($script:mainForm) -eq [System.Windows.Forms.DialogResult]::OK) {
                 try {
-                    [System.IO.File]::WriteAllText($saveDialog.FileName, $targetBox.Text, $workingEncoding)
+                    [System.IO.File]::WriteAllText($saveDialog.FileName, $exportText, $workingEncoding)
                     Add-Agent-ChatBlock -Session $targetSession -Title '系统' -Body ("当前对话已导出:`n" + $saveDialog.FileName) -TitleColor $colorMuted -BodyColor $colorText -ForceScroll $true
                 } catch {
                     [System.Windows.Forms.MessageBox]::Show($script:mainForm, ('导出失败: ' + $_.Exception.Message), '导出当前对话', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
@@ -2817,6 +2898,203 @@ try {
         }
     }
 
+    # 读取当前对话历史框的滚动位置
+    function Get-Agent-ChatScrollPoint {
+        param([System.Windows.Forms.RichTextBox]$ChatBox)
+
+        if ($null -eq $ChatBox -or $ChatBox.IsDisposed -or -not $ChatBox.IsHandleCreated) { return $null }
+        try {
+            $scrollPoint = [MyLLMAgentWin32API+POINT]::new()
+            [void][MyLLMAgentWin32API]::SendMessage($ChatBox.Handle, 0x04DD, [IntPtr]::Zero, [ref]$scrollPoint)
+            return $scrollPoint
+        } catch {
+            return $null
+        }
+    }
+
+    # 渲染单个对话块，并记录块的字符区间与可折叠标题行区间
+    function Append-Agent-ChatBlockRender {
+        param([System.Windows.Forms.RichTextBox]$ChatBox, [hashtable]$Block, [bool]$IsFirst, [bool]$PreviousEndsWithNewline = $false)
+
+        if ($null -eq $ChatBox -or $ChatBox.IsDisposed -or $null -eq $Block) { return }
+        $kind = [string]$Block['kind']
+        $title = [string]$Block['title']
+        $body = [string]$Block['body']
+        $titleColor = $Block['titleColor']
+        $bodyColor = $Block['bodyColor']
+        $smallBody = [bool]$Block['smallBody']
+        $renderCode = [bool]$Block['renderCode']
+        $collapsible = [bool]$Block['collapsible']
+        $expanded = [bool]$Block['expanded']
+        $summary = [string]$Block['summary']
+        $timeText = [string]$Block['time']
+        $white = [System.Drawing.Color]::White
+
+        if (-not $IsFirst) {
+            $ChatBox.SelectionStart = $ChatBox.TextLength
+            $ChatBox.SelectionLength = 0
+            $ChatBox.SelectionAlignment = [System.Windows.Forms.HorizontalAlignment]::Left
+            $ChatBox.SelectionFont = $script:chatBodyFont
+            $ChatBox.SelectionColor = $colorText
+            $ChatBox.SelectionBackColor = $white
+            if ($PreviousEndsWithNewline) { $ChatBox.AppendText("`n") } else { $ChatBox.AppendText("`n`n") }
+        }
+        $Block['rangeStart'] = $ChatBox.TextLength
+        $Block['toggleStart'] = -1
+        $Block['toggleEnd'] = -1
+        $Block['endsWithNewline'] = $false
+
+        $ChatBox.SelectionStart = $ChatBox.TextLength
+        $ChatBox.SelectionLength = 0
+        $ChatBox.SelectionAlignment = [System.Windows.Forms.HorizontalAlignment]::Left
+        $ChatBox.SelectionBackColor = $white
+
+        if ($kind -eq 'welcome') {
+            $ChatBox.SelectionAlignment = [System.Windows.Forms.HorizontalAlignment]::Center
+            $ChatBox.SelectionFont = $script:chatWelcomeFont
+            $ChatBox.SelectionColor = $colorTextStrong
+            $ChatBox.SelectionBackColor = $white
+            $ChatBox.AppendText($title + "`n")
+            if (-not [string]::IsNullOrEmpty($body)) {
+                $ChatBox.SelectionFont = $script:chatSmallFont
+                $ChatBox.SelectionColor = $colorMuted
+                $ChatBox.SelectionBackColor = $white
+                $ChatBox.AppendText(($body -replace "`r`n", "`n" -replace "`r", "`n") + "`n")
+            }
+            $ChatBox.SelectionAlignment = [System.Windows.Forms.HorizontalAlignment]::Left
+            $ChatBox.SelectionBackColor = $white
+            $Block['endsWithNewline'] = $true
+        } elseif ($kind -eq 'user') {
+            $ChatBox.SelectionAlignment = [System.Windows.Forms.HorizontalAlignment]::Right
+            $ChatBox.SelectionFont = $script:chatMetaFont
+            $ChatBox.SelectionColor = $titleColor
+            $ChatBox.SelectionBackColor = $white
+            $ChatBox.AppendText($title + '  ' + $timeText + "`n")
+            $ChatBox.SelectionFont = $script:chatBodyFont
+            $ChatBox.SelectionColor = $colorTextStrong
+            $ChatBox.SelectionBackColor = $colorUserBubble
+            $ChatBox.AppendText($body + "`n")
+            $ChatBox.SelectionAlignment = [System.Windows.Forms.HorizontalAlignment]::Left
+            $ChatBox.SelectionBackColor = $white
+            $Block['endsWithNewline'] = $true
+        } elseif ($collapsible) {
+            $isErrorBlock = ($kind -eq 'error') -or ([int]$titleColor.ToArgb() -eq [int]$colorError.ToArgb())
+            $toolBack = if ($isErrorBlock) { $colorErrorBack } else { $colorToolBack }
+            $arrowText = if ($expanded) { '▾' } else { '▸' }
+            $Block['toggleStart'] = $ChatBox.TextLength
+            $ChatBox.SelectionFont = $script:chatToolFont
+            $ChatBox.SelectionColor = $titleColor
+            $ChatBox.SelectionBackColor = $toolBack
+            $ChatBox.AppendText($arrowText + ' ' + $title)
+            if (-not [string]::IsNullOrEmpty($summary)) {
+                $ChatBox.SelectionFont = $script:chatSmallFont
+                $ChatBox.SelectionColor = $colorMeta
+                $ChatBox.SelectionBackColor = $toolBack
+                $ChatBox.AppendText('  ' + $summary)
+            }
+            $Block['toggleEnd'] = $ChatBox.TextLength
+            if ($expanded -and -not [string]::IsNullOrEmpty($body)) {
+                $normalizedBody = $body -replace "`r`n", "`n" -replace "`r", "`n"
+                $indentedBody = '    ' + ($normalizedBody -replace "`n", "`n    ")
+                $ChatBox.SelectionFont = $script:chatSmallFont
+                $ChatBox.SelectionColor = $colorToolText
+                $ChatBox.SelectionBackColor = $toolBack
+                $ChatBox.AppendText("`n" + $indentedBody)
+            }
+            $ChatBox.SelectionBackColor = $white
+        } elseif ($kind -eq 'error') {
+            $ChatBox.SelectionFont = $script:chatMetaFont
+            $ChatBox.SelectionColor = $titleColor
+            $ChatBox.SelectionBackColor = $colorErrorBack
+            $ChatBox.AppendText($title + '  ' + $timeText + "`n")
+            if (-not [string]::IsNullOrEmpty($body)) {
+                $ChatBox.SelectionFont = if ($smallBody) { $script:chatSmallFont } else { $script:chatBodyFont }
+                $ChatBox.SelectionColor = $bodyColor
+                $ChatBox.SelectionBackColor = $colorErrorBack
+                $ChatBox.AppendText($body)
+            }
+            $ChatBox.SelectionBackColor = $white
+        } elseif ($kind -eq 'notice' -or $kind -eq 'system') {
+            $ChatBox.SelectionFont = $script:chatMetaFont
+            $ChatBox.SelectionColor = $titleColor
+            $ChatBox.SelectionBackColor = $white
+            $ChatBox.AppendText($title + '  ' + $timeText + "`n")
+            if (-not [string]::IsNullOrEmpty($body)) {
+                $ChatBox.SelectionFont = $script:chatSmallFont
+                $ChatBox.SelectionColor = $bodyColor
+                $ChatBox.SelectionBackColor = $white
+                $ChatBox.AppendText($body)
+            }
+        } else {
+            $ChatBox.SelectionFont = $script:chatMetaFont
+            $ChatBox.SelectionColor = $titleColor
+            $ChatBox.SelectionBackColor = $white
+            $ChatBox.AppendText($title + '  ' + $timeText + "`n")
+            $Block['bodyStart'] = $ChatBox.TextLength
+            if (-not [string]::IsNullOrEmpty($body)) {
+                $ChatBox.SelectionStart = $ChatBox.TextLength
+                $ChatBox.SelectionLength = 0
+                Append-Agent-ChatBody -ChatBox $ChatBox -Body $body -BodyColor $bodyColor -SmallBody $smallBody -RenderCode $renderCode
+            }
+        }
+
+        $Block['rangeEnd'] = $ChatBox.TextLength
+        $ChatBox.SelectionStart = $ChatBox.TextLength
+        $ChatBox.SelectionLength = 0
+        $ChatBox.SelectionFont = $script:chatBodyFont
+        $ChatBox.SelectionColor = $colorText
+        $ChatBox.SelectionBackColor = $white
+    }
+
+    # 按对话块列表重新渲染整个对话历史（折叠/展开时使用），保持点击块的屏幕位置
+    function Render-Agent-Chat {
+        param([hashtable]$Session, $AnchorBlock = $null, [int]$AnchorY = 0)
+
+        if ($null -eq $Session) { return }
+        $chatBox = $Session['chatTextBox']
+        if ($null -eq $chatBox -or $chatBox.IsDisposed) { return }
+        $blocks = @($Session['blocks'].ToArray())
+        $wasReadOnly = $chatBox.ReadOnly
+        $chatBox.SuspendLayout()
+        try {
+            $chatBox.ReadOnly = $false
+            try {
+                $chatBox.Clear()
+                for ($blockIndex = 0; $blockIndex -lt $blocks.Count; $blockIndex++) {
+                    $block = $blocks[$blockIndex]
+                    if ($null -eq $block) { continue }
+                    $previousEndsWithNewline = $false
+                    if ($blockIndex -gt 0) {
+                        $previousBlock = $blocks[$blockIndex - 1]
+                        if ($null -ne $previousBlock) { $previousEndsWithNewline = [bool]$previousBlock['endsWithNewline'] }
+                    }
+                    Append-Agent-ChatBlockRender -ChatBox $chatBox -Block $block -IsFirst ($blockIndex -eq 0) -PreviousEndsWithNewline $previousEndsWithNewline
+                }
+            } finally {
+                $chatBox.ReadOnly = $wasReadOnly
+            }
+            if ([bool]$Session['streamActive']) {
+                $streamBlock = $Session['streamBlock']
+                if ($null -ne $streamBlock -and [int]$streamBlock['bodyStart'] -ge 0) {
+                    $Session['streamBodyStart'] = [int]$streamBlock['bodyStart']
+                }
+            }
+            if ($null -ne $AnchorBlock -and [int]$AnchorBlock['toggleStart'] -ge 0 -and $chatBox.IsHandleCreated) {
+                $currentScroll = Get-Agent-ChatScrollPoint -ChatBox $chatBox
+                if ($null -ne $currentScroll) {
+                    $headerPoint = $chatBox.GetPositionFromCharIndex([int]$AnchorBlock['toggleStart'])
+                    $targetScroll = [MyLLMAgentWin32API+POINT]::new()
+                    $targetScroll.X = [int]$currentScroll.X
+                    $targetScroll.Y = ([int]$currentScroll.Y + [int]$headerPoint.Y) - $AnchorY
+                    if ($targetScroll.Y -lt 0) { $targetScroll.Y = 0 }
+                    [void][MyLLMAgentWin32API]::SendMessage($chatBox.Handle, 0x04DE, [IntPtr]::Zero, [ref]$targetScroll)
+                }
+            }
+        } finally {
+            $chatBox.ResumeLayout()
+        }
+    }
+
     # 开始一个流式回复块（先写入标题，正文随增量逐字追加）
     function Start-Agent-StreamBlock {
         param([hashtable]$Session)
@@ -2826,27 +3104,40 @@ try {
         if ($null -eq $chatBox -or $chatBox.IsDisposed) { return }
         $shouldScroll = (Test-ChatAtBottom -ChatBox $chatBox)
         $savedScroll = $null
-        if (-not $shouldScroll -and $chatBox.IsHandleCreated) {
-            try {
-                $scrollPoint = [MyLLMAgentWin32API+POINT]::new()
-                [void][MyLLMAgentWin32API]::SendMessage($chatBox.Handle, 0x04DD, [IntPtr]::Zero, [ref]$scrollPoint)
-                $savedScroll = $scrollPoint
-            } catch { $savedScroll = $null }
+        if (-not $shouldScroll) { $savedScroll = Get-Agent-ChatScrollPoint -ChatBox $chatBox }
+        $blocks = $Session['blocks']
+        $previousEndsWithNewline = $false
+        if ($blocks.Count -gt 0) {
+            $previousBlock = $blocks[$blocks.Count - 1]
+            if ($null -ne $previousBlock) { $previousEndsWithNewline = [bool]$previousBlock['endsWithNewline'] }
         }
+        $streamBlock = @{
+            kind = 'agent'
+            title = 'Agent'
+            body = ''
+            titleColor = $colorAssistant
+            bodyColor = $colorText
+            smallBody = $false
+            renderCode = $true
+            collapsible = $false
+            expanded = $false
+            summary = ''
+            time = [DateTime]::Now.ToString('HH:mm:ss')
+            streaming = $true
+            bodyStart = -1
+            rangeStart = -1
+            rangeEnd = -1
+            toggleStart = -1
+            toggleEnd = -1
+            endsWithNewline = $false
+        }
+        $blocks.Add($streamBlock)
         $chatBox.SuspendLayout()
         try {
-            if ($chatBox.TextLength -gt 0) {
-                $chatBox.SelectionStart = $chatBox.TextLength
-                $chatBox.SelectionLength = 0
-                $chatBox.AppendText("`n`n")
-            }
-            $chatBox.SelectionStart = $chatBox.TextLength
-            $chatBox.SelectionLength = 0
-            $chatBox.SelectionFont = $script:chatHeaderFont
-            $chatBox.SelectionColor = $colorAssistant
-            $chatBox.AppendText('Agent  ' + [DateTime]::Now.ToString('HH:mm:ss') + "`n")
+            Append-Agent-ChatBlockRender -ChatBox $chatBox -Block $streamBlock -IsFirst ($blocks.Count -eq 1) -PreviousEndsWithNewline $previousEndsWithNewline
             $Session['streamActive'] = $true
-            $Session['streamBodyStart'] = $chatBox.TextLength
+            $Session['streamBlock'] = $streamBlock
+            $Session['streamBodyStart'] = [int]$streamBlock['bodyStart']
             if ($shouldScroll) {
                 $chatBox.ScrollToCaret()
             } elseif ($null -ne $savedScroll -and $chatBox.IsHandleCreated) {
@@ -2869,13 +3160,8 @@ try {
         if ($null -eq $chatBox -or $chatBox.IsDisposed) { return }
         $shouldScroll = (Test-ChatAtBottom -ChatBox $chatBox)
         $savedScroll = $null
-        if (-not $shouldScroll -and $chatBox.IsHandleCreated) {
-            try {
-                $scrollPoint = [MyLLMAgentWin32API+POINT]::new()
-                [void][MyLLMAgentWin32API]::SendMessage($chatBox.Handle, 0x04DD, [IntPtr]::Zero, [ref]$scrollPoint)
-                $savedScroll = $scrollPoint
-            } catch { $savedScroll = $null }
-        }
+        if (-not $shouldScroll) { $savedScroll = Get-Agent-ChatScrollPoint -ChatBox $chatBox }
+        $streamBlock = $Session['streamBlock']
         $chatBox.SuspendLayout()
         try {
             $chatBox.SelectionStart = $chatBox.TextLength
@@ -2884,6 +3170,10 @@ try {
             $chatBox.SelectionColor = $colorText
             $chatBox.SelectionBackColor = [System.Drawing.Color]::White
             $chatBox.AppendText($Text)
+            if ($null -ne $streamBlock) {
+                $streamBlock['body'] = [string]$streamBlock['body'] + $Text
+                $streamBlock['rangeEnd'] = $chatBox.TextLength
+            }
             if ($shouldScroll) {
                 $chatBox.ScrollToCaret()
             } elseif ($null -ne $savedScroll -and $chatBox.IsHandleCreated) {
@@ -2901,8 +3191,10 @@ try {
         if ($null -eq $Session -or -not [bool]$Session['streamActive']) { return }
         $chatBox = $Session['chatTextBox']
         $bodyStart = [int]$Session['streamBodyStart']
+        $streamBlock = $Session['streamBlock']
         $Session['streamActive'] = $false
         $Session['streamBodyStart'] = -1
+        $Session['streamBlock'] = $null
         if ($null -eq $chatBox -or $chatBox.IsDisposed) { return }
         if ($bodyStart -lt 0 -or $bodyStart -gt $chatBox.TextLength) {
             if (-not [string]::IsNullOrEmpty($Content)) {
@@ -2910,17 +3202,16 @@ try {
                 $chatBox.SelectionLength = 0
                 Append-Agent-ChatBody -ChatBox $chatBox -Body $Content -BodyColor $colorText -SmallBody $false -RenderCode $true
             }
+            if ($null -ne $streamBlock) {
+                if (-not [string]::IsNullOrEmpty($Content)) { $streamBlock['body'] = $Content }
+                $streamBlock['streaming'] = $false
+                $streamBlock['rangeEnd'] = $chatBox.TextLength
+            }
             return
         }
         $shouldScroll = (Test-ChatAtBottom -ChatBox $chatBox)
         $savedScroll = $null
-        if (-not $shouldScroll -and $chatBox.IsHandleCreated) {
-            try {
-                $scrollPoint = [MyLLMAgentWin32API+POINT]::new()
-                [void][MyLLMAgentWin32API]::SendMessage($chatBox.Handle, 0x04DD, [IntPtr]::Zero, [ref]$scrollPoint)
-                $savedScroll = $scrollPoint
-            } catch { $savedScroll = $null }
-        }
+        if (-not $shouldScroll) { $savedScroll = Get-Agent-ChatScrollPoint -ChatBox $chatBox }
         $chatBox.SuspendLayout()
         try {
             $wasReadOnly = $chatBox.ReadOnly
@@ -2941,6 +3232,11 @@ try {
             $chatBox.SelectionFont = $script:chatBodyFont
             $chatBox.SelectionColor = $colorText
             $chatBox.SelectionBackColor = [System.Drawing.Color]::White
+            if ($null -ne $streamBlock) {
+                if (-not [string]::IsNullOrEmpty($Content)) { $streamBlock['body'] = $Content }
+                $streamBlock['streaming'] = $false
+                $streamBlock['rangeEnd'] = $chatBox.TextLength
+            }
             if ($shouldScroll) {
                 $chatBox.ScrollToCaret()
             } elseif ($null -ne $savedScroll -and $chatBox.IsHandleCreated) {
@@ -2953,43 +3249,52 @@ try {
 
     # 向指定会话的对话历史追加一个块；用户停留在底部时自动跟随，向上翻阅历史时保持滚动位置
     function Add-Agent-ChatBlock {
-        param([hashtable]$Session, [string]$Title, [string]$Body, [System.Drawing.Color]$TitleColor, [System.Drawing.Color]$BodyColor, [bool]$SmallBody = $false, [bool]$ForceScroll = $false, [bool]$RenderCode = $false)
+        param([hashtable]$Session, [string]$Title, [string]$Body, [System.Drawing.Color]$TitleColor, [System.Drawing.Color]$BodyColor, [bool]$SmallBody = $false, [bool]$ForceScroll = $false, [bool]$RenderCode = $false, [bool]$Collapsible = $false, [bool]$Expanded = $false, [string]$Summary = '', [string]$Kind = '')
 
         if ($null -eq $Session) { return }
         $chatBox = $Session['chatTextBox']
         if ($null -eq $chatBox -or $chatBox.IsDisposed) { return }
+        if ([string]::IsNullOrEmpty($Kind)) {
+            if ($Title -eq '你') { $Kind = 'user' }
+            elseif ($Title -eq '错误') { $Kind = 'error' }
+            elseif ($Title -eq '提示' -or $Title -eq '系统') { $Kind = 'notice' }
+            elseif ($Title -like 'Agent*') { $Kind = 'agent' }
+            else { $Kind = 'message' }
+        }
+        $block = @{
+            kind = $Kind
+            title = $Title
+            body = $Body
+            titleColor = $TitleColor
+            bodyColor = $BodyColor
+            smallBody = $SmallBody
+            renderCode = $RenderCode
+            collapsible = $Collapsible
+            expanded = $Expanded
+            summary = $Summary
+            time = [DateTime]::Now.ToString('HH:mm:ss')
+            streaming = $false
+            bodyStart = -1
+            rangeStart = -1
+            rangeEnd = -1
+            toggleStart = -1
+            toggleEnd = -1
+            endsWithNewline = $false
+        }
+        $blocks = $Session['blocks']
+        $previousEndsWithNewline = $false
+        if ($blocks.Count -gt 0) {
+            $previousBlock = $blocks[$blocks.Count - 1]
+            if ($null -ne $previousBlock) { $previousEndsWithNewline = [bool]$previousBlock['endsWithNewline'] }
+        }
+        $blocks.Add($block)
         $shouldScroll = ($ForceScroll -or (Test-ChatAtBottom -ChatBox $chatBox))
         $savedScroll = $null
-        if (-not $shouldScroll -and $chatBox.IsHandleCreated) {
-            try {
-                $scrollPoint = [MyLLMAgentWin32API+POINT]::new()
-                [void][MyLLMAgentWin32API]::SendMessage($chatBox.Handle, 0x04DD, [IntPtr]::Zero, [ref]$scrollPoint)
-                $savedScroll = $scrollPoint
-            } catch { $savedScroll = $null }
-        }
+        if (-not $shouldScroll) { $savedScroll = Get-Agent-ChatScrollPoint -ChatBox $chatBox }
 
         $chatBox.SuspendLayout()
         try {
-            if ($chatBox.TextLength -gt 0) {
-                $chatBox.SelectionStart = $chatBox.TextLength
-                $chatBox.SelectionLength = 0
-                $chatBox.AppendText("`n`n")
-            }
-            $chatBox.SelectionStart = $chatBox.TextLength
-            $chatBox.SelectionLength = 0
-            $chatBox.SelectionFont = $script:chatHeaderFont
-            $chatBox.SelectionColor = $TitleColor
-            $chatBox.AppendText($Title + '  ' + [DateTime]::Now.ToString('HH:mm:ss') + "`n")
-            if (-not [string]::IsNullOrEmpty($Body)) {
-                $chatBox.SelectionStart = $chatBox.TextLength
-                $chatBox.SelectionLength = 0
-                Append-Agent-ChatBody -ChatBox $chatBox -Body $Body -BodyColor $BodyColor -SmallBody $SmallBody -RenderCode $RenderCode
-            }
-            $chatBox.SelectionStart = $chatBox.TextLength
-            $chatBox.SelectionLength = 0
-            $chatBox.SelectionFont = $script:chatBodyFont
-            $chatBox.SelectionColor = $colorText
-            $chatBox.SelectionBackColor = [System.Drawing.Color]::White
+            Append-Agent-ChatBlockRender -ChatBox $chatBox -Block $block -IsFirst ($blocks.Count -eq 1) -PreviousEndsWithNewline $previousEndsWithNewline
             if ($shouldScroll) {
                 $chatBox.ScrollToCaret()
             } elseif ($null -ne $savedScroll -and $chatBox.IsHandleCreated) {
@@ -3039,18 +3344,6 @@ try {
         }
     }
 
-    # 更新标题栏的当前会话工作目录和接口地址信息
-    function Update-Agent-HeaderInfo {
-        if ($null -eq $script:subtitleLabel -or $script:subtitleLabel.IsDisposed) { return }
-        $activeSession = Get-Agent-Session
-        $workDirText = [string]$script:agentConfig['workingDirectory']
-        if ($null -ne $activeSession -and -not [string]::IsNullOrWhiteSpace([string]$activeSession['workingDirectory'])) {
-            $workDirText = [string]$activeSession['workingDirectory']
-        }
-        $sourceText = if ([string]$script:agentConfig['modelSource'] -eq 'auto') { '自动识别' } else { '手动配置' }
-        $script:subtitleLabel.Text = "接口: $($script:activeModelConfig['baseUrl'])    [$sourceText]    工作目录: $workDirText"
-    }
-
     # 刷新当前会话的输入区按钮与状态显示
     function Update-Agent-ActiveControls {
         $session = Get-Agent-Session
@@ -3076,7 +3369,6 @@ try {
                 $script:stopButton.ForeColor = $colorMuted
             }
         }
-        Update-Agent-HeaderInfo
     }
 
     # 更新页签标题、忙碌标记和宽度
@@ -3096,18 +3388,22 @@ try {
         $titleLabel.Text = $shownTitle
         $titleLabel.Font = if ($isActive -or $isBusy) { $script:tabFontBold } else { $script:tabFont }
         if ($isActive) {
-            $titleLabel.ForeColor = $colorText
+            $titleLabel.ForeColor = [System.Drawing.Color]::White
         } elseif ($isBusy) {
-            $titleLabel.ForeColor = $colorAccent
+            $titleLabel.ForeColor = $colorNotice
         } else {
-            $titleLabel.ForeColor = $colorMuted
+            $titleLabel.ForeColor = $colorTabText
+        }
+        $closeLabel = $Session['tabCloseLabel']
+        if ($null -ne $closeLabel -and -not $closeLabel.IsDisposed) {
+            $closeLabel.ForeColor = if ($isActive) { [System.Drawing.Color]::White } else { $colorMuted }
         }
         $measured = [System.Windows.Forms.TextRenderer]::MeasureText($shownTitle, $titleLabel.Font)
         $tabWidth = $measured.Width + 40
         if ($tabWidth -lt 96) { $tabWidth = 96 }
         if ($tabWidth -gt 220) { $tabWidth = 220 }
         $tabPanel.Width = $tabWidth
-        $tabPanel.BackColor = if ($isActive) { [System.Drawing.Color]::White } else { $colorPanel }
+        $tabPanel.BackColor = $colorTopBar
         $tabPanel.Invalidate()
     }
 
@@ -3313,6 +3609,8 @@ try {
             draft = ''
             streamActive = $false
             streamBodyStart = -1
+            streamBlock = $null
+            blocks = New-Object System.Collections.Generic.List[object]
             chatTextBox = $null
             tabPanel = $null
             tabTitleLabel = $null
@@ -3340,6 +3638,44 @@ try {
                 try { Start-Process $LinkClickedEventArgs.LinkText } catch { }
             }
         })
+        $chatBox.Add_MouseMove({
+            param($EventSender, $MouseEventArgs)
+            $targetSession = Get-Agent-Session -SessionId ([string]$EventSender.Tag)
+            if ($null -eq $targetSession) { return }
+            $isToggle = $false
+            try {
+                $charIndex = $EventSender.GetCharIndexFromPosition($MouseEventArgs.Location)
+                foreach ($block in @($targetSession['blocks'].ToArray())) {
+                    if ($null -eq $block -or -not [bool]$block['collapsible']) { continue }
+                    $toggleStart = [int]$block['toggleStart']
+                    $toggleEnd = [int]$block['toggleEnd']
+                    if ($toggleStart -lt 0) { continue }
+                    if ($charIndex -ge $toggleStart -and $charIndex -le ($toggleEnd + 1)) { $isToggle = $true; break }
+                }
+            } catch { $isToggle = $false }
+            $EventSender.Cursor = if ($isToggle) { [System.Windows.Forms.Cursors]::Hand } else { [System.Windows.Forms.Cursors]::Default }
+        })
+        $chatBox.Add_MouseClick({
+            param($EventSender, $MouseEventArgs)
+            if ($MouseEventArgs.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+            $targetSession = Get-Agent-Session -SessionId ([string]$EventSender.Tag)
+            if ($null -eq $targetSession) { return }
+            $hitBlock = $null
+            try {
+                $charIndex = $EventSender.GetCharIndexFromPosition($MouseEventArgs.Location)
+                foreach ($block in @($targetSession['blocks'].ToArray())) {
+                    if ($null -eq $block -or -not [bool]$block['collapsible']) { continue }
+                    $toggleStart = [int]$block['toggleStart']
+                    $toggleEnd = [int]$block['toggleEnd']
+                    if ($toggleStart -lt 0) { continue }
+                    if ($charIndex -ge $toggleStart -and $charIndex -le ($toggleEnd + 1)) { $hitBlock = $block; break }
+                }
+            } catch { $hitBlock = $null }
+            if ($null -eq $hitBlock) { return }
+            $oldHeaderPoint = $EventSender.GetPositionFromCharIndex([int]$hitBlock['toggleStart'])
+            $hitBlock['expanded'] = -not [bool]$hitBlock['expanded']
+            Render-Agent-Chat -Session $targetSession -AnchorBlock $hitBlock -AnchorY ([int]$oldHeaderPoint.Y)
+        })
 
         # 每个对话历史框独立的右键菜单
         $chatContextMenu = [System.Windows.Forms.ContextMenuStrip]::new()
@@ -3360,7 +3696,10 @@ try {
             param($EventSender, $EventArgs)
             $targetBox = $EventSender.Tag
             if ($null -ne $targetBox -and -not $targetBox.IsDisposed -and $targetBox.TextLength -gt 0) {
-                try { [System.Windows.Forms.Clipboard]::SetText($targetBox.Text) } catch { }
+                $targetSession = Get-Agent-Session -SessionId ([string]$targetBox.Tag)
+                $copyText = Get-Agent-SessionPlainText -Session $targetSession
+                if ([string]::IsNullOrEmpty($copyText)) { $copyText = $targetBox.Text }
+                try { [System.Windows.Forms.Clipboard]::SetText($copyText) } catch { }
             }
         })
         $exportChatItem = [System.Windows.Forms.ToolStripMenuItem]::new()
@@ -3407,22 +3746,21 @@ try {
         $tabPanel.Height = 30
         $tabPanel.Width = 140
         $tabPanel.Margin = [System.Windows.Forms.Padding]::new(0, 5, 4, 0)
-        $tabPanel.BackColor = $colorPanel
+        $tabPanel.BackColor = $colorTopBar
         $tabPanel.ContextMenuStrip = $script:tabContextMenu
         $tabPanel.Add_Paint({
             param($EventSender, $PaintEventArgs)
             $isActiveTab = ([string]$EventSender.Tag -eq $script:activeSessionId)
+            $graphics = $PaintEventArgs.Graphics
+            $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
             if ($isActiveTab) {
-                $accentPen = [System.Drawing.Pen]::new($colorAccent, 2)
-                try {
-                    $PaintEventArgs.Graphics.DrawLine($accentPen, 0, $EventSender.ClientSize.Height - 1, $EventSender.ClientSize.Width, $EventSender.ClientSize.Height - 1)
-                } finally {
-                    $accentPen.Dispose()
-                }
+                $rect = [System.Drawing.Rectangle]::new(0, 0, $EventSender.ClientSize.Width, $EventSender.ClientSize.Height)
+                $gradientBrush = [System.Drawing.Drawing2D.LinearGradientBrush]::new($rect, $colorAccentStart, $colorAccentEnd, [single]25)
+                try { $graphics.FillRectangle($gradientBrush, $rect) } finally { $gradientBrush.Dispose() }
             } else {
-                $borderPen = [System.Drawing.Pen]::new($colorBorder, 1)
+                $borderPen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(203, 217, 240), 1)
                 try {
-                    $PaintEventArgs.Graphics.DrawLine($borderPen, 0, $EventSender.ClientSize.Height - 1, $EventSender.ClientSize.Width, $EventSender.ClientSize.Height - 1)
+                    $graphics.DrawLine($borderPen, 0, $EventSender.ClientSize.Height - 1, $EventSender.ClientSize.Width, $EventSender.ClientSize.Height - 1)
                 } finally {
                     $borderPen.Dispose()
                 }
@@ -3477,11 +3815,15 @@ try {
         $tabCloseLabel.ContextMenuStrip = $script:tabContextMenu
         $tabCloseLabel.Add_MouseEnter({
             param($EventSender, $EventArgs)
-            if (-not $EventSender.IsDisposed) { $EventSender.ForeColor = $colorError }
+            if ($EventSender.IsDisposed) { return }
+            $isActiveTab = ([string]$EventSender.Tag -eq $script:activeSessionId)
+            $EventSender.ForeColor = if ($isActiveTab) { [System.Drawing.Color]::White } else { $colorError }
         })
         $tabCloseLabel.Add_MouseLeave({
             param($EventSender, $EventArgs)
-            if (-not $EventSender.IsDisposed) { $EventSender.ForeColor = $colorMuted }
+            if ($EventSender.IsDisposed) { return }
+            $isActiveTab = ([string]$EventSender.Tag -eq $script:activeSessionId)
+            $EventSender.ForeColor = if ($isActiveTab) { [System.Drawing.Color]::White } else { $colorMuted }
         })
         $tabCloseLabel.Add_Click({
             param($EventSender, $EventArgs)
@@ -3555,7 +3897,6 @@ try {
             $suffixText = '（当前会话）'
         }
         $targetSession['workingDirectory'] = $newDir
-        Update-Agent-HeaderInfo
         Add-Agent-ChatBlock -Session $targetSession -Title '系统' -Body ("工作目录已设置为: $newDir $suffixText") -TitleColor $colorMuted -BodyColor $colorText -ForceScroll $true
     }
 
@@ -3648,7 +3989,7 @@ try {
 
         $cancelButton = [System.Windows.Forms.Button]::new()
         $cancelButton.Text = '取消'
-        $cancelButton.Size = [System.Drawing.Size]::new(88, 32)
+        $cancelButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '取消' -Font $mainFont -MinWidth 88), 32)
         $cancelButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
         $cancelButton.BackColor = $colorPanel
         $cancelButton.FlatAppearance.BorderSize = 1
@@ -3659,7 +4000,7 @@ try {
 
         $saveButton = [System.Windows.Forms.Button]::new()
         $saveButton.Text = '保存'
-        $saveButton.Size = [System.Drawing.Size]::new(88, 32)
+        $saveButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '保存' -Font $mainFont -MinWidth 88), 32)
         $saveButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
         $saveButton.BackColor = $colorAccent
         $saveButton.ForeColor = [System.Drawing.Color]::White
@@ -3670,7 +4011,7 @@ try {
 
         $defaultButton = [System.Windows.Forms.Button]::new()
         $defaultButton.Text = '使用全局默认'
-        $defaultButton.Size = [System.Drawing.Size]::new(110, 32)
+        $defaultButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '使用全局默认' -Font $mainFont -MinWidth 110), 32)
         $defaultButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
         $defaultButton.BackColor = $colorPanel
         $defaultButton.FlatAppearance.BorderSize = 1
@@ -3764,6 +4105,8 @@ try {
         $targetSession['tokenPrompt'] = [int64]0
         $targetSession['tokenCompletion'] = [int64]0
         $targetSession['tokenTotal'] = [int64]0
+        $targetSession['blocks'].Clear()
+        $targetSession['streamBlock'] = $null
         $targetBox = $targetSession['chatTextBox']
         if ($null -ne $targetBox -and -not $targetBox.IsDisposed) { $targetBox.Clear() }
         Add-Agent-Welcome -Session $targetSession
@@ -4255,7 +4598,8 @@ try {
             } elseif ($eventType -eq 'tool_call') {
                 $toolName = [string]$eventItem['name']
                 $argsPreview = Format-Tool-Arguments-Preview -ToolName $toolName -ArgumentsText ([string]$eventItem['arguments'])
-                Add-Agent-ChatBlock -Session $Session -Title ("工具调用 · $toolName") -Body $argsPreview -TitleColor $colorMuted -BodyColor $colorMuted -SmallBody $true
+                $argsSummary = Get-Tool-PreviewSummary -Text $argsPreview -MaxLength 110
+                Add-Agent-ChatBlock -Session $Session -Title ("工具调用 · $toolName") -Body $argsPreview -TitleColor $colorMuted -BodyColor $colorToolText -SmallBody $true -Collapsible $true -Summary $argsSummary -Kind 'tool_call'
                 Set-Agent-Status -Session $Session -Text ("执行工具：$toolName") -Color $colorMuted
             } elseif ($eventType -eq 'tool_result') {
                 $toolName = [string]$eventItem['name']
@@ -4263,7 +4607,8 @@ try {
                 $resultTitle = if ($toolOk) { "工具结果 · $toolName" } else { "工具结果 · $toolName（失败）" }
                 $resultTitleColor = if ($toolOk) { $colorMuted } else { $colorError }
                 $resultPreview = Format-Tool-Result-Preview -ToolName $toolName -ResultText ([string]$eventItem['content'])
-                Add-Agent-ChatBlock -Session $Session -Title $resultTitle -Body $resultPreview -TitleColor $resultTitleColor -BodyColor $colorMuted -SmallBody $true
+                $resultSummary = Get-Tool-PreviewSummary -Text $resultPreview -MaxLength 110
+                Add-Agent-ChatBlock -Session $Session -Title $resultTitle -Body $resultPreview -TitleColor $resultTitleColor -BodyColor $colorToolText -SmallBody $true -Collapsible $true -Summary $resultSummary -Kind 'tool_result'
             }
         }
     }
@@ -4336,7 +4681,6 @@ try {
                     }
                     Set-Agent-ModelComboOptions -Options @($fallbackOption) -SelectedIndex 0
                 }
-                Update-Agent-HeaderInfo
             }
             if ($null -ne $turnResult['history']) {
                 $Session['history'] = @($turnResult['history'])
@@ -4510,7 +4854,6 @@ try {
                 Invoke-PendingSubAgentNotifications -Session $session
             }
         }
-        Complete-Agent-ModelLoad
         # 有会话运行或流式输出时提高界面刷新频率，逐字显示更平滑
         $hasBusySession = $false
         foreach ($sessionId in @($script:sessionOrder.ToArray())) {
@@ -4528,214 +4871,19 @@ try {
         }
     }
 
-    # 根据当前模型来源刷新模型列表
-    function Refresh-Agent-ModelSource {
-        if ($script:modelLoading) { return }
+    # 重新读取配置文件并刷新模型列表
+    function Refresh-Agent-ModelList {
+        Reload-Agent-ConfigFromFile | Out-Null
+        $autoResult = Load-Agent-ModelFromModelsJson
         $activeSession = Get-Agent-Session
-        if ([string]$script:agentConfig['modelSource'] -eq 'auto') {
-            $autoResult = Load-Agent-ModelFromModelsJson
-            if ($autoResult['ok']) {
-                if ($null -ne $activeSession -and -not [bool]$activeSession['busy']) {
-                    Update-Agent-IdleStatus -Session $activeSession
-                }
-                return
-            }
+        if (-not $autoResult['ok']) {
             if ($null -ne $activeSession) {
                 Add-Agent-ChatBlock -Session $activeSession -Title '提示' -Body ("读取 models.json 失败（$($autoResult['path'])）：$($autoResult['error'])") -TitleColor $colorNotice -BodyColor $colorNotice
             }
-            if ($script:modelOptions.Count -eq 0) {
-                Copy-AgentManualConfigToActive
-                Start-Agent-ModelLoad
-            }
             return
         }
-        Start-Agent-ModelLoad
-    }
-
-    # 启动后台加载手动接口的模型列表（/models）
-    function Start-Agent-ModelLoad {
-        if ($script:modelLoading) { return }
-        $plannedModel = [string]$script:selectedModel
-        if ([string]::IsNullOrWhiteSpace($plannedModel)) { $plannedModel = [string]$script:activeModelConfig['model'] }
-        if ([string]::IsNullOrWhiteSpace($plannedModel)) { $plannedModel = [string]$script:agentConfig['model'] }
-        $baseUrlText = ConvertTo-NormalizedBaseUrl -BaseUrl ([string]$script:activeModelConfig['baseUrl'])
-        $apiKeyText = [string]$script:activeModelConfig['apiKey']
-        $payload = @{
-            baseUrl = $baseUrlText
-            apiKey = $apiKeyText
-            coreSource = [string]$script:agentCoreSource
-        }
-        $workerScript = @'
-param($Payload)
-$ErrorActionPreference = 'Stop'
-$script:agentCoreSource = [string]$Payload['coreSource']
-try {
-    . ([scriptblock]::Create($script:agentCoreSource))
-    return Get-AgentModelList -BaseUrl ([string]$Payload['baseUrl']) -ApiKey ([string]$Payload['apiKey']) -TimeoutSeconds 8
-} catch {
-    return @{ ok = $false; models = @(); error = $_.Exception.Message }
-}
-'@
-        $runspace = $null
-        $powerShell = $null
-        try {
-            $runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-            $runspace.ApartmentState = [System.Threading.ApartmentState]::MTA
-            $runspace.Open()
-            $powerShell = [System.Management.Automation.PowerShell]::Create()
-            $powerShell.Runspace = $runspace
-            $powerShell.AddScript($workerScript) | Out-Null
-            $powerShell.AddArgument($payload) | Out-Null
-            $asyncResult = $powerShell.BeginInvoke()
-            $script:modelLoadRuntime = @{
-                powerShell = $powerShell
-                runspace = $runspace
-                asyncResult = $asyncResult
-                plannedModel = $plannedModel
-                baseUrl = $baseUrlText
-                apiKey = $apiKeyText
-            }
-            $script:modelLoading = $true
-            $script:modelOptions = @()
-            $script:selectedModelOption = $null
-            if ($null -ne $script:modelComboBox -and -not $script:modelComboBox.IsDisposed) {
-                $script:modelComboUpdating = $true
-                try {
-                    $script:modelComboBox.Items.Clear()
-                    [void]$script:modelComboBox.Items.Add('正在加载模型…')
-                    $script:modelComboBox.SelectedIndex = 0
-                    $script:modelComboBox.Enabled = $false
-                } finally {
-                    $script:modelComboUpdating = $false
-                }
-            }
-            if ($null -ne $script:refreshModelsButton -and -not $script:refreshModelsButton.IsDisposed) {
-                $script:refreshModelsButton.Enabled = $false
-            }
-        } catch {
-            if ($null -ne $powerShell) { try { $powerShell.Dispose() } catch { } }
-            if ($null -ne $runspace) { try { $runspace.Close() } catch { }; try { $runspace.Dispose() } catch { } }
-            $script:modelLoading = $false
-            $script:modelLoadRuntime = $null
-            if ($null -ne $script:refreshModelsButton -and -not $script:refreshModelsButton.IsDisposed) {
-                $script:refreshModelsButton.Enabled = $true
-            }
-        }
-    }
-
-    # 完成模型列表加载并填充下拉框
-    function Complete-Agent-ModelLoad {
-        if (-not $script:modelLoading -or $null -eq $script:modelLoadRuntime) { return }
-        $runtime = $script:modelLoadRuntime
-        $isCompleted = $false
-        try { $isCompleted = ($null -ne $runtime['asyncResult'] -and $runtime['asyncResult'].IsCompleted) } catch { $isCompleted = $true }
-        if (-not $isCompleted) { return }
-
-        $workerOutput = $null
-        try {
-            $workerOutput = $runtime['powerShell'].EndInvoke($runtime['asyncResult'])
-        } catch { }
-        try { $runtime['powerShell'].Dispose() } catch { }
-        try { $runtime['runspace'].Close() } catch { }
-        try { $runtime['runspace'].Dispose() } catch { }
-        $script:modelLoadRuntime = $null
-        $script:modelLoading = $false
-        if ($null -ne $script:refreshModelsButton -and -not $script:refreshModelsButton.IsDisposed) {
-            $script:refreshModelsButton.Enabled = $true
-        }
-
-        $listResult = $null
-        if ($null -ne $workerOutput -and @($workerOutput).Count -gt 0) {
-            $listResult = @($workerOutput)[@($workerOutput).Count - 1]
-        }
-        $plannedModel = [string]$runtime['plannedModel']
-        $models = @()
-        if ($null -ne $listResult -and [bool]$listResult['ok']) {
-            $seenModels = @{}
-            foreach ($modelId in @($listResult['models'])) {
-                $modelText = [string]$modelId
-                if ([string]::IsNullOrWhiteSpace($modelText)) { continue }
-                if ($seenModels.ContainsKey($modelText)) { continue }
-                $seenModels[$modelText] = $true
-                $models += $modelText
-            }
-        }
-        $errorText = ''
-        if ($models.Count -eq 0) {
-            if ($null -ne $listResult -and -not [string]::IsNullOrWhiteSpace([string]$listResult['error'])) {
-                $errorText = [string]$listResult['error']
-            } else {
-                $errorText = '模型列表为空'
-            }
-        }
-
-        $baseUrlText = [string]$runtime['baseUrl']
-        $apiKeyText = [string]$runtime['apiKey']
-        $optionList = New-Object System.Collections.Generic.List[object]
-        foreach ($modelId in $models) {
-            $optionList.Add(@{
-                id = $modelId
-                label = $modelId
-                baseUrl = $baseUrlText
-                apiKey = $apiKeyText
-                name = ''
-                desc = ''
-                source = 'endpoint'
-            })
-        }
-        if ($optionList.Count -gt 0) {
-            $effectiveOptions = @($optionList.ToArray())
-            $selectedIndex = -1
-            if (-not [string]::IsNullOrWhiteSpace($plannedModel)) {
-                for ($optionIndex = 0; $optionIndex -lt $effectiveOptions.Count; $optionIndex++) {
-                    if ([string]$effectiveOptions[$optionIndex]['id'] -eq $plannedModel) { $selectedIndex = $optionIndex; break }
-                }
-            }
-            if ($selectedIndex -lt 0) {
-                if (-not [string]::IsNullOrWhiteSpace($plannedModel)) {
-                    $effectiveOptions = @($effectiveOptions) + @(@{ id = $plannedModel; label = $plannedModel; baseUrl = $baseUrlText; apiKey = $apiKeyText; name = ''; desc = ''; source = 'endpoint' })
-                    $selectedIndex = $effectiveOptions.Count - 1
-                } else {
-                    $selectedIndex = 0
-                }
-            }
-            Set-Agent-ModelComboOptions -Options $effectiveOptions -SelectedIndex $selectedIndex
-        } elseif (-not [string]::IsNullOrWhiteSpace($plannedModel)) {
-            $fallbackOption = @{ id = $plannedModel; label = $plannedModel; baseUrl = $baseUrlText; apiKey = $apiKeyText; name = ''; desc = ''; source = 'endpoint' }
-            Set-Agent-ModelComboOptions -Options @($fallbackOption) -SelectedIndex 0
-        } else {
-            $script:selectedModel = ''
-            $script:selectedModelOption = $null
-            $script:modelOptions = @()
-            if ($null -ne $script:modelComboBox -and -not $script:modelComboBox.IsDisposed) {
-                $script:modelComboUpdating = $true
-                try {
-                    $script:modelComboBox.Items.Clear()
-                    [void]$script:modelComboBox.Items.Add('无法加载模型')
-                    $script:modelComboBox.SelectedIndex = 0
-                    $script:modelComboBox.Enabled = $false
-                } finally {
-                    $script:modelComboUpdating = $false
-                }
-            }
-        }
-        if (-not [string]::IsNullOrWhiteSpace([string]$script:selectedModel)) {
-            $script:agentConfig['model'] = [string]$script:selectedModel
-        }
-        Update-Agent-HeaderInfo
-
-        $activeSession = Get-Agent-Session
-        if (-not [string]::IsNullOrEmpty($errorText)) {
-            if ($null -ne $activeSession) {
-                Add-Agent-ChatBlock -Session $activeSession -Title '错误' -Body ("获取模型列表失败（$baseUrlText/models）: $errorText") -TitleColor $colorError -BodyColor $colorError
-                if (-not [bool]$activeSession['busy']) {
-                    Set-Agent-Status -Session $activeSession -Text '模型加载失败' -Color $colorError
-                }
-            }
-        } else {
-            if ($null -ne $activeSession -and -not [bool]$activeSession['busy']) {
-                Update-Agent-IdleStatus -Session $activeSession
-            }
+        if ($null -ne $activeSession -and -not [bool]$activeSession['busy']) {
+            Update-Agent-IdleStatus -Session $activeSession
         }
     }
 
@@ -4743,28 +4891,14 @@ try {
     function Add-Agent-Welcome {
         param([hashtable]$Session)
 
-        $modelText = [string]$script:selectedModel
-        if ([string]::IsNullOrWhiteSpace($modelText)) { $modelText = [string]$script:activeModelConfig['model'] }
-        if ([string]::IsNullOrWhiteSpace($modelText)) { $modelText = [string]$script:agentConfig['model'] }
-        if ([string]::IsNullOrWhiteSpace($modelText)) { $modelText = '从右上角模型下拉框选择' }
-        if ($null -ne $script:selectedModelOption -and -not [string]::IsNullOrWhiteSpace([string]$script:selectedModelOption['name'])) {
-            $modelText = $modelText + '（' + [string]$script:selectedModelOption['name'] + '）'
-        }
-        $sourceText = if ([string]$script:agentConfig['modelSource'] -eq 'auto') { "models.json 自动识别（$($script:modelsJsonPath)）" } else { '手动接口配置' }
         $sessionWorkDir = [string]$Session['workingDirectory']
         if ([string]::IsNullOrWhiteSpace($sessionWorkDir)) { $sessionWorkDir = [string]$script:agentConfig['workingDirectory'] }
         $welcomeLines = @(
-            "模型: $modelText",
-            "模型来源: $sourceText",
             "工作目录: $sessionWorkDir",
-            "服务地址: $($script:activeModelConfig['baseUrl'])",
-            '直接输入任务即可开始。Agent 提供 4 个工具：read_file、write_file、run_file、sub_agent。',
-            '操作提示：Enter 发送，Shift+Enter 换行，Esc 停止当前对话；忙碌时发送会加入队列（可插队、编辑、放弃）。'
+            '工具列表：read_file、write_file、run_file、sub_agent',
+            '提示：工具调用与结果默认折叠，点击标题行可展开或收起'
         )
-        if (-not [string]::IsNullOrEmpty($script:configLoadError)) {
-            $welcomeLines += "配置文件读取失败（已使用默认值）: $($script:configLoadError)"
-        }
-        Add-Agent-ChatBlock -Session $Session -Title '系统' -Body ($welcomeLines -join "`n") -TitleColor $colorMuted -BodyColor $colorText
+        Add-Agent-ChatBlock -Session $Session -Title 'MyLLMAgent' -Body ($welcomeLines -join "`n") -TitleColor $colorTextStrong -BodyColor $colorMuted -SmallBody $true -Kind 'welcome'
     }
 
     # 把压缩 JSON 格式化为易读文本并截断
@@ -4808,50 +4942,96 @@ try {
         return $flatText.Substring(0, $MaxLength) + '…'
     }
 
-    # 把工具参数压缩成易读摘要
+    # 把多行文本按行截断为预览，保留原始换行结构
+    function Get-MultilinePreviewText {
+        param([string]$Text, [int]$MaxLines = 10, [int]$MaxLineChars = 160, [int]$IndentSpaces = 2)
+
+        if ([string]::IsNullOrEmpty($Text)) { return '' }
+        $normalized = $Text.Replace("`r`n", "`n").Replace("`r", "`n").TrimEnd("`n")
+        if ([string]::IsNullOrEmpty($normalized)) { return '' }
+        $rawLines = $normalized.Split("`n")
+        $indentText = ' ' * $IndentSpaces
+        $outLines = @()
+        $shownCount = 0
+        while ($shownCount -lt $rawLines.Length -and $shownCount -lt $MaxLines) {
+            $lineText = [string]$rawLines[$shownCount]
+            if ($lineText.Length -gt $MaxLineChars) { $lineText = $lineText.Substring(0, $MaxLineChars) + '…' }
+            $outLines += ($indentText + $lineText)
+            $shownCount++
+        }
+        if ($rawLines.Length -gt $shownCount) {
+            $outLines += ($indentText + "…（其余 $($rawLines.Length - $shownCount) 行已省略）")
+        }
+        return ($outLines -join "`n")
+    }
+
+    # 取工具预览的前两行作为折叠时的单行摘要
+    function Get-Tool-PreviewSummary {
+        param([string]$Text, [int]$MaxLength = 110)
+
+        if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+        $summaryLines = @()
+        foreach ($lineText in ($Text -replace "`r`n", "`n").Replace("`r", "`n").Split("`n")) {
+            if ([string]::IsNullOrWhiteSpace($lineText)) { continue }
+            $summaryLines += $lineText.Trim()
+            if ($summaryLines.Count -ge 2) { break }
+        }
+        if ($summaryLines.Count -eq 0) { return '' }
+        return Get-CompactText -Text ($summaryLines -join ' · ') -MaxLength $MaxLength
+    }
+
+    # 把工具参数整理成多行易读文本
     function Format-Tool-Arguments-Preview {
         param([string]$ToolName, [string]$ArgumentsText)
 
         if ([string]::IsNullOrWhiteSpace($ArgumentsText)) { return '（无参数）' }
         try { $parsedArgs = $ArgumentsText | ConvertFrom-Json } catch { $parsedArgs = $null }
-        if ($null -eq $parsedArgs) { return Format-Json-Preview -Text $ArgumentsText -MaxLength 400 }
+        if ($null -eq $parsedArgs) { return Format-Json-Preview -Text $ArgumentsText -MaxLength 1500 }
 
         $pathValue = [string](Get-Json-PropertyValue -Object $parsedArgs -Name 'path')
-        $parts = @()
+        $lines = @()
         if ($ToolName -eq 'read_file') {
-            if ($pathValue) { $parts += "path: $pathValue" }
+            if ($pathValue) { $lines += "path: $pathValue" }
             foreach ($fieldName in @('start_line', 'end_line', 'max_chars')) {
                 $fieldValue = Get-Json-PropertyValue -Object $parsedArgs -Name $fieldName
                 if ($null -ne $fieldValue -and -not [string]::IsNullOrWhiteSpace([string]$fieldValue)) {
-                    $parts += "${fieldName}: $fieldValue"
+                    $lines += "${fieldName}: $fieldValue"
                 }
             }
         } elseif ($ToolName -eq 'write_file') {
-            if ($pathValue) { $parts += "path: $pathValue" }
+            if ($pathValue) { $lines += "path: $pathValue" }
             $contentValue = [string](Get-Json-PropertyValue -Object $parsedArgs -Name 'content')
             $contentLineCount = 0
             if ($contentValue.Length -gt 0) { $contentLineCount = @((Split-AgentTextLines -Text $contentValue)['Lines']).Count }
-            $parts += "content: $($contentValue.Length) 字符 / $contentLineCount 行"
+            $lines += "content: $($contentValue.Length) 字符 / $contentLineCount 行"
+            if ($contentValue.Length -gt 0) {
+                $contentPreview = Get-MultilinePreviewText -Text $contentValue -MaxLines 8 -MaxLineChars 160 -IndentSpaces 2
+                if (-not [string]::IsNullOrEmpty($contentPreview)) {
+                    $lines += 'content 预览:'
+                    $lines += $contentPreview
+                }
+            }
             $startLineValue = Get-Json-PropertyValue -Object $parsedArgs -Name 'start_line'
             if ($null -ne $startLineValue -and -not [string]::IsNullOrWhiteSpace([string]$startLineValue)) {
-                $parts += "start_line: $startLineValue"
+                $lines += "start_line: $startLineValue"
             }
             $originalValue = Get-Json-PropertyValue -Object $parsedArgs -Name 'original_content'
             if ($null -ne $originalValue) {
                 $originalTextValue = [string]$originalValue
                 $originalLineCount = 0
                 if ($originalTextValue.Length -gt 0) { $originalLineCount = @((Split-AgentTextLines -Text $originalTextValue)['Lines']).Count }
-                $parts += "original_content: $($originalTextValue.Length) 字符 / $originalLineCount 行"
+                $lines += "original_content: $($originalTextValue.Length) 字符 / $originalLineCount 行"
             }
         } elseif ($ToolName -eq 'run_file') {
-            if ($pathValue) { $parts += "path: $pathValue" }
+            if ($pathValue) { $lines += "path: $pathValue" }
             $runArguments = [string](Get-Json-PropertyValue -Object $parsedArgs -Name 'arguments')
             if (-not [string]::IsNullOrEmpty($runArguments)) {
-                $parts += "arguments: $(Get-CompactText -Text $runArguments -MaxLength 200)"
+                $lines += 'arguments:'
+                $lines += (Get-MultilinePreviewText -Text $runArguments -MaxLines 12 -MaxLineChars 300 -IndentSpaces 2)
             }
         } elseif ($ToolName -eq 'sub_agent') {
             $waitValue = Get-Json-PropertyValue -Object $parsedArgs -Name 'wait'
-            if ($null -eq $waitValue) { $parts += 'wait: true（默认）' } else { $parts += "wait: $(([string]$waitValue).ToLowerInvariant())" }
+            if ($null -eq $waitValue) { $lines += 'wait: true（默认）' } else { $lines += "wait: $(([string]$waitValue).ToLowerInvariant())" }
             $rawTasks = Get-Json-PropertyValue -Object $parsedArgs -Name 'tasks'
             if ($null -eq $rawTasks) { $rawTasks = Get-Json-PropertyValue -Object $parsedArgs -Name 'commands' }
             $taskItems = @()
@@ -4861,13 +5041,14 @@ try {
                 $taskItems = @($rawTasks | ForEach-Object { [string]$_ })
             }
             if ($taskItems.Count -eq 1) {
-                $parts += "tasks: 1 项「$(Get-CompactText -Text $taskItems[0] -MaxLength 100)」"
+                $lines += 'tasks: 1 项'
+                $lines += (Get-MultilinePreviewText -Text $taskItems[0] -MaxLines 6 -MaxLineChars 160 -IndentSpaces 2)
             } elseif ($taskItems.Count -gt 1) {
-                $parts += "tasks: $($taskItems.Count) 项"
-                for ($itemIndex = 0; $itemIndex -lt [Math]::Min($taskItems.Count, 4); $itemIndex++) {
-                    $parts += "  $($itemIndex + 1). $(Get-CompactText -Text $taskItems[$itemIndex] -MaxLength 90)"
+                $lines += "tasks: $($taskItems.Count) 项"
+                for ($itemIndex = 0; $itemIndex -lt [Math]::Min($taskItems.Count, 6); $itemIndex++) {
+                    $lines += "  $($itemIndex + 1). $(Get-CompactText -Text $taskItems[$itemIndex] -MaxLength 140)"
                 }
-                if ($taskItems.Count -gt 4) { $parts += '  …' }
+                if ($taskItems.Count -gt 6) { $lines += '  …' }
             }
             $rawTaskFiles = Get-Json-PropertyValue -Object $parsedArgs -Name 'task_files'
             if ($null -eq $rawTaskFiles) { $rawTaskFiles = Get-Json-PropertyValue -Object $parsedArgs -Name 'command_files' }
@@ -4878,20 +5059,24 @@ try {
                 $fileItems = @($rawTaskFiles | ForEach-Object { [string]$_ })
             }
             if ($fileItems.Count -gt 0) {
-                $parts += "task_files: $($fileItems.Count) 项（$(Get-CompactText -Text ($fileItems -join '; ') -MaxLength 140)）"
+                $lines += "task_files: $($fileItems.Count) 项"
+                for ($fileIndex = 0; $fileIndex -lt [Math]::Min($fileItems.Count, 6); $fileIndex++) {
+                    $lines += "  $($fileIndex + 1). $(Get-CompactText -Text $fileItems[$fileIndex] -MaxLength 140)"
+                }
+                if ($fileItems.Count -gt 6) { $lines += '  …' }
             }
         }
-        if ($parts.Count -eq 0) { return Format-Json-Preview -Text $ArgumentsText -MaxLength 400 }
-        return ($parts -join "`n")
+        if ($lines.Count -eq 0) { return Format-Json-Preview -Text $ArgumentsText -MaxLength 1500 }
+        return ($lines -join "`n")
     }
 
-    # 把工具结果压缩成易读摘要
+    # 把工具结果整理成多行易读文本
     function Format-Tool-Result-Preview {
         param([string]$ToolName, [string]$ResultText)
 
         if ([string]::IsNullOrWhiteSpace($ResultText)) { return '' }
         try { $parsedResult = $ResultText | ConvertFrom-Json } catch { $parsedResult = $null }
-        if ($null -eq $parsedResult) { return Format-Json-Preview -Text $ResultText -MaxLength 700 }
+        if ($null -eq $parsedResult) { return Format-Json-Preview -Text $ResultText -MaxLength 1600 }
 
         $okValue = Get-Json-PropertyValue -Object $parsedResult -Name 'ok'
         $okFlag = [bool]$okValue
@@ -4900,43 +5085,77 @@ try {
 
         if ($ToolName -eq 'read_file') {
             if ($okFlag) {
-                $truncatedText = if ([bool](Get-Json-PropertyValue -Object $parsedResult -Name 'truncated')) { ' · 已截断' } else { '' }
-                $lines += "成功 · 第 $(Get-Json-PropertyValue $parsedResult 'start_line')-$(Get-Json-PropertyValue $parsedResult 'end_line') 行 / 共 $(Get-Json-PropertyValue $parsedResult 'total_lines') 行 · 返回 $(Get-Json-PropertyValue $parsedResult 'returned_lines') 行（$(Get-Json-PropertyValue $parsedResult 'returned_chars') 字符）$truncatedText"
-                $bomText = if ([bool](Get-Json-PropertyValue -Object $parsedResult -Name 'has_bom')) { ' (BOM)' } else { '' }
-                $lines += "大小: $(Get-Json-PropertyValue $parsedResult 'size_bytes') 字节 · 修改: $(Get-Json-PropertyValue $parsedResult 'modified_time') · 编码: $(Get-Json-PropertyValue $parsedResult 'encoding')$bomText"
-                $contentPreview = Get-CompactText -Text ([string](Get-Json-PropertyValue -Object $parsedResult -Name 'content')) -MaxLength 360
-                if (-not [string]::IsNullOrEmpty($contentPreview)) { $lines += "内容: $contentPreview" }
+                $truncatedText = if ([bool](Get-Json-PropertyValue -Object $parsedResult -Name 'truncated')) { '是' } else { '否' }
+                $bomText = if ([bool](Get-Json-PropertyValue -Object $parsedResult -Name 'has_bom')) { '（BOM）' } else { '' }
+                $lines += '状态: 成功'
+                $lines += "行范围: 第 $(Get-Json-PropertyValue $parsedResult 'start_line') - $(Get-Json-PropertyValue $parsedResult 'end_line') 行 / 共 $(Get-Json-PropertyValue $parsedResult 'total_lines') 行"
+                $lines += "返回: $(Get-Json-PropertyValue $parsedResult 'returned_lines') 行（$(Get-Json-PropertyValue $parsedResult 'returned_chars') 字符）"
+                $lines += "截断: $truncatedText"
+                $lines += "大小: $(Get-Json-PropertyValue $parsedResult 'size_bytes') 字节"
+                $lines += "修改时间: $(Get-Json-PropertyValue $parsedResult 'modified_time')"
+                $lines += "编码: $(Get-Json-PropertyValue $parsedResult 'encoding')$bomText"
+                $contentText = [string](Get-Json-PropertyValue -Object $parsedResult -Name 'content')
+                $contentPreview = Get-MultilinePreviewText -Text $contentText -MaxLines 12 -MaxLineChars 160 -IndentSpaces 2
+                if (-not [string]::IsNullOrEmpty($contentPreview)) {
+                    $lines += '内容:'
+                    $lines += $contentPreview
+                }
             } else {
-                $lines += "失败: $errorText"
+                $lines += '状态: 失败'
+                $lines += "错误: $errorText"
             }
         } elseif ($ToolName -eq 'write_file') {
             if ($okFlag) {
-                $lines += "成功 · 动作: $(Get-Json-PropertyValue $parsedResult 'action') · 共 $(Get-Json-PropertyValue $parsedResult 'total_lines') 行 · $(Get-Json-PropertyValue $parsedResult 'size_bytes') 字节 · 修改: $(Get-Json-PropertyValue $parsedResult 'modified_time') · 编码: $(Get-Json-PropertyValue $parsedResult 'encoding')"
+                $lines += '状态: 成功'
+                $lines += "动作: $(Get-Json-PropertyValue $parsedResult 'action')"
+                $lines += "总行数: $(Get-Json-PropertyValue $parsedResult 'total_lines')"
+                $lines += "大小: $(Get-Json-PropertyValue $parsedResult 'size_bytes') 字节"
+                $lines += "修改时间: $(Get-Json-PropertyValue $parsedResult 'modified_time')"
+                $lines += "编码: $(Get-Json-PropertyValue $parsedResult 'encoding')"
             } else {
-                $lines += "未修改 · $errorText"
+                $lines += '状态: 未修改'
+                $lines += "错误: $errorText"
                 $actualPreview = [string](Get-Json-PropertyValue -Object $parsedResult -Name 'actual_preview')
-                if (-not [string]::IsNullOrEmpty($actualPreview)) { $lines += "当前内容片段: $(Get-CompactText -Text $actualPreview -MaxLength 200)" }
+                $actualPreviewText = Get-MultilinePreviewText -Text $actualPreview -MaxLines 8 -MaxLineChars 160 -IndentSpaces 2
+                if (-not [string]::IsNullOrEmpty($actualPreviewText)) {
+                    $lines += '当前内容片段:'
+                    $lines += $actualPreviewText
+                }
             }
         } elseif ($ToolName -eq 'run_file') {
             $exitCodeValue = Get-Json-PropertyValue -Object $parsedResult -Name 'exit_code'
             $durationValue = Get-Json-PropertyValue -Object $parsedResult -Name 'duration_ms'
             if ($null -eq $exitCodeValue -and $null -eq $durationValue) {
-                $lines += "失败: $errorText"
+                $lines += '状态: 失败'
+                $lines += "错误: $errorText"
             } else {
                 $stateText = if ($okFlag) { '成功' } else { '失败' }
                 $timeoutText = if ([bool](Get-Json-PropertyValue -Object $parsedResult -Name 'timed_out')) { '是' } else { '否' }
-                $lines += "$stateText · 退出码: $exitCodeValue · 耗时: $durationValue ms · 超时: $timeoutText"
+                $lines += "状态: $stateText"
+                $lines += "退出码: $exitCodeValue"
+                $lines += "耗时: $durationValue ms"
+                $lines += "超时: $timeoutText"
                 if (-not [string]::IsNullOrEmpty($errorText)) { $lines += "错误: $errorText" }
-                $stdoutPreview = Get-CompactText -Text ([string](Get-Json-PropertyValue -Object $parsedResult -Name 'stdout')) -MaxLength 260
-                $stderrPreview = Get-CompactText -Text ([string](Get-Json-PropertyValue -Object $parsedResult -Name 'stderr')) -MaxLength 260
-                if (-not [string]::IsNullOrEmpty($stdoutPreview)) { $lines += "STDOUT: $stdoutPreview" }
-                if (-not [string]::IsNullOrEmpty($stderrPreview)) { $lines += "STDERR: $stderrPreview" }
+                $stdoutText = [string](Get-Json-PropertyValue -Object $parsedResult -Name 'stdout')
+                $stderrText = [string](Get-Json-PropertyValue -Object $parsedResult -Name 'stderr')
+                $stdoutPreview = Get-MultilinePreviewText -Text $stdoutText -MaxLines 15 -MaxLineChars 200 -IndentSpaces 2
+                $stderrPreview = Get-MultilinePreviewText -Text $stderrText -MaxLines 15 -MaxLineChars 200 -IndentSpaces 2
+                if (-not [string]::IsNullOrEmpty($stdoutPreview)) {
+                    $lines += 'STDOUT:'
+                    $lines += $stdoutPreview
+                }
+                if (-not [string]::IsNullOrEmpty($stderrPreview)) {
+                    $lines += 'STDERR:'
+                    $lines += $stderrPreview
+                }
             }
         } elseif ($ToolName -eq 'sub_agent') {
             $modeValue = [string](Get-Json-PropertyValue -Object $parsedResult -Name 'mode')
             if ($modeValue -eq 'sync') {
                 $stateText = if ($okFlag) { '成功' } else { '部分失败' }
-                $lines += "$stateText · 同步 · 共 $(Get-Json-PropertyValue $parsedResult 'total') 个（成功 $(Get-Json-PropertyValue $parsedResult 'succeeded')，失败 $(Get-Json-PropertyValue $parsedResult 'failed')）"
+                $lines += "状态: $stateText"
+                $lines += '模式: 同步'
+                $lines += "任务: 共 $(Get-Json-PropertyValue $parsedResult 'total') 个（成功 $(Get-Json-PropertyValue $parsedResult 'succeeded')，失败 $(Get-Json-PropertyValue $parsedResult 'failed')）"
                 if (-not [string]::IsNullOrEmpty($errorText)) { $lines += "错误: $errorText" }
                 $resultItems = @((Get-Json-PropertyValue -Object $parsedResult -Name 'results') | Where-Object { $null -ne $_ })
                 $displayCount = [Math]::Min($resultItems.Count, 4)
@@ -4949,31 +5168,37 @@ try {
                         $itemError = [string](Get-Json-PropertyValue -Object $item -Name 'error')
                         if (-not [string]::IsNullOrEmpty($itemError)) { $itemText = $itemError }
                     }
-                    $lines += "  $(Get-Json-PropertyValue $item 'index'). [$itemState] $(Get-CompactText -Text $itemText -MaxLength 110)（$(Get-Json-PropertyValue $item 'elapsed_ms') ms）"
+                    $lines += "  $(Get-Json-PropertyValue $item 'index'). [$itemState]（$(Get-Json-PropertyValue $item 'elapsed_ms') ms）"
+                    $itemPreview = Get-MultilinePreviewText -Text $itemText -MaxLines 6 -MaxLineChars 160 -IndentSpaces 4
+                    if (-not [string]::IsNullOrEmpty($itemPreview)) { $lines += $itemPreview }
                 }
                 if ($resultItems.Count -gt $displayCount) { $lines += "  … 其余 $($resultItems.Count - $displayCount) 项见完整结果" }
             } elseif ($modeValue -eq 'async') {
                 $stateText = if ($okFlag) { '成功' } else { '部分失败' }
-                $lines += "$stateText · 异步已启动"
+                $lines += "状态: $stateText"
+                $lines += '模式: 异步'
                 if (-not [string]::IsNullOrEmpty($errorText)) { $lines += "错误: $errorText" }
-                foreach ($jobItem in @((Get-Json-PropertyValue -Object $parsedResult -Name 'jobs') | Where-Object { $null -ne $_ })) {
+                $jobItems = @((Get-Json-PropertyValue -Object $parsedResult -Name 'jobs') | Where-Object { $null -ne $_ })
+                if ($jobItems.Count -gt 0) { $lines += "任务: 共 $($jobItems.Count) 个" }
+                foreach ($jobItem in $jobItems) {
                     $jobStatus = [string](Get-Json-PropertyValue -Object $jobItem -Name 'status')
-                    $jobLine = "  $(Get-Json-PropertyValue $jobItem 'index'). $(Get-Json-PropertyValue $jobItem 'job_id') [$jobStatus] $(Get-CompactText -Text ([string](Get-Json-PropertyValue -Object $jobItem -Name 'task_preview')) -MaxLength 80)"
+                    $lines += "  $(Get-Json-PropertyValue $jobItem 'index'). $(Get-Json-PropertyValue $jobItem 'job_id') [$jobStatus]"
+                    $lines += "    任务: $(Get-CompactText -Text ([string](Get-Json-PropertyValue -Object $jobItem -Name 'task_preview')) -MaxLength 120)"
                     $jobError = [string](Get-Json-PropertyValue -Object $jobItem -Name 'error')
-                    if (-not [string]::IsNullOrEmpty($jobError)) { $jobLine += " · $jobError" }
-                    $lines += $jobLine
+                    if (-not [string]::IsNullOrEmpty($jobError)) { $lines += "    错误: $jobError" }
                 }
                 $lines += '完成后会通过子 Agent 完成通知返回结果。'
             } else {
-                $lines += "失败: $errorText"
+                $lines += '状态: 失败'
+                $lines += "错误: $errorText"
             }
         } else {
-            return Format-Json-Preview -Text $ResultText -MaxLength 700
+            return Format-Json-Preview -Text $ResultText -MaxLength 1600
         }
 
         $previewText = ($lines -join "`n")
-        if ($previewText.Length -gt 900) {
-            $previewText = $previewText.Substring(0, 900) + "`n…（已截断，完整结果已返回给模型）"
+        if ($previewText.Length -gt 2400) {
+            $previewText = $previewText.Substring(0, 2400) + "`n…（已截断，完整结果已返回给模型）"
         }
         return $previewText
     }
@@ -5051,7 +5276,7 @@ try {
 
         $cancelButton = [System.Windows.Forms.Button]::new()
         $cancelButton.Text = '取消'
-        $cancelButton.Size = [System.Drawing.Size]::new(88, 32)
+        $cancelButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '取消' -Font $mainFont -MinWidth 88), 32)
         $cancelButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
         $cancelButton.BackColor = $colorPanel
         $cancelButton.FlatAppearance.BorderSize = 1
@@ -5062,7 +5287,7 @@ try {
 
         $okButton = [System.Windows.Forms.Button]::new()
         $okButton.Text = '保存'
-        $okButton.Size = [System.Drawing.Size]::new(88, 32)
+        $okButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '保存' -Font $mainFont -MinWidth 88), 32)
         $okButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
         $okButton.BackColor = $colorAccent
         $okButton.ForeColor = [System.Drawing.Color]::White
@@ -5084,21 +5309,65 @@ try {
         }
     }
 
-    # 设置对话框：默认自动识别 models.json；也可手动配置 v1 接口、获取/选择模型、输入 Key 并保存
-    function Show-Agent-SettingsDialog {
-        $autoInfo = Get-Agent-ModelsJsonOptions
-        $autoStatusText = if ($autoInfo['ok']) { "已识别 $($autoInfo['options'].Count) 个模型" } else { "不可用：$($autoInfo['error'])" }
-        $initialSource = [string]$script:agentConfig['modelSource']
+    # 刷新全局设置对话框中的状态和当前生效设置
+    function Update-Agent-SettingsInfo {
+        param([hashtable]$Context, [bool]$LoadOk, [string]$LoadError)
 
+        if ($LoadOk) {
+            if ($script:modelOptions.Count -gt 0) {
+                $Context['statusLabel'].Text = "状态: 已识别 $($script:modelOptions.Count) 个模型；直接编辑配置文件后点击「重新加载」生效"
+                $Context['statusLabel'].ForeColor = $colorSuccess
+            } else {
+                $Context['statusLabel'].Text = '状态: 配置文件中没有可用的模型'
+                $Context['statusLabel'].ForeColor = $colorNotice
+            }
+        } else {
+            $Context['statusLabel'].Text = "状态: 读取失败（$LoadError），当前使用默认配置"
+            $Context['statusLabel'].ForeColor = $colorNotice
+        }
+        $infoLines = @(
+            '配置文件与 CodeBuddy 共用，程序不会写入该文件；修改配置请直接编辑此文件。',
+            '',
+            'models：模型列表（id、name、url、apiKey、desc 等），右上角「模型」下拉框会列出这里的模型。',
+            '',
+            'agent（可选字段，用于调整 Agent 行为）：',
+            '  workingDirectory        默认工作目录',
+            '  model                   默认模型 ID',
+            '  requestTimeoutSeconds   请求超时秒数',
+            '  runTimeoutSeconds       命令执行超时秒数',
+            '  maxToolRounds           最大工具调用轮数',
+            '  maxHistoryTurns         最大历史轮数',
+            '  maxToolOutputChars      工具输出截断字符数',
+            '  maxFileReadChars        文件读取最大字符数',
+            '  maxSubAgentDepth        子 Agent 最大深度',
+            '  maxSubAgents            最大子 Agent 数量',
+            '',
+            '当前生效设置：',
+            "  默认工作目录: $($script:agentConfig['workingDirectory'])",
+            "  默认模型: $($script:agentConfig['model'])",
+            "  请求超时: $($script:agentConfig['requestTimeoutSeconds']) 秒",
+            "  命令超时: $($script:agentConfig['runTimeoutSeconds']) 秒",
+            "  最大工具轮数: $($script:agentConfig['maxToolRounds'])",
+            "  最大历史轮数: $($script:agentConfig['maxHistoryTurns'])",
+            "  工具输出上限: $($script:agentConfig['maxToolOutputChars']) 字符",
+            "  文件读取上限: $($script:agentConfig['maxFileReadChars']) 字符",
+            "  子 Agent 深度: $($script:agentConfig['maxSubAgentDepth'])",
+            "  子 Agent 数量: $($script:agentConfig['maxSubAgents'])"
+        )
+        $Context['infoTextBox'].Text = ($infoLines -join "`r`n")
+    }
+
+    # 全局设置对话框：直接复用 CodeBuddy 配置文件，修改配置时编辑该文件即可
+    function Show-Agent-SettingsDialog {
         $dialog = [System.Windows.Forms.Form]::new()
-        $dialog.Text = 'MyLLMAgent 设置'
-        $dialog.StartPosition = 'CenterParent'
+        $dialog.Text = 'MyLLMAgent 全局设置'
+        $dialog.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterParent
         $dialog.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
         $dialog.MaximizeBox = $false
         $dialog.MinimizeBox = $false
         $dialog.ShowInTaskbar = $false
         $dialog.ShowIcon = $false
-        $dialog.ClientSize = [System.Drawing.Size]::new(820, 650)
+        $dialog.ClientSize = [System.Drawing.Size]::new(760, 440)
         $dialog.Font = $mainFont
         $dialog.BackColor = $colorBackground
 
@@ -5106,319 +5375,62 @@ try {
         $layout.Dock = [System.Windows.Forms.DockStyle]::Fill
         $layout.Padding = [System.Windows.Forms.Padding]::new(16, 12, 16, 12)
         $layout.ColumnCount = 1
-        $layout.RowCount = 5
+        $layout.RowCount = 4
         [void]$layout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-        [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 182))
-        [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 236))
-        [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 58))
+        [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 30))
+        [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 30))
         [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
         [void]$layout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 48))
         $dialog.Controls.Add($layout)
 
-        function New-SettingsLabel {
-            param([string]$Text)
-            $label = [System.Windows.Forms.Label]::new()
-            $label.Text = $Text
-            $label.Dock = [System.Windows.Forms.DockStyle]::Fill
-            $label.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-            $label.Margin = [System.Windows.Forms.Padding]::new(0, 0, 8, 0)
-            return $label
-        }
-        function New-SettingsTextBox {
-            param([string]$Text)
-            $textBox = [System.Windows.Forms.TextBox]::new()
-            $textBox.Text = $Text
-            $textBox.Dock = [System.Windows.Forms.DockStyle]::Fill
-            $textBox.Margin = [System.Windows.Forms.Padding]::new(0, 7, 8, 7)
-            $textBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
-            return $textBox
-        }
-        function New-SettingsSecondaryButton {
-            param([string]$Text)
-            $button = [System.Windows.Forms.Button]::new()
-            $button.Text = $Text
-            $button.Dock = [System.Windows.Forms.DockStyle]::Fill
-            $button.Margin = [System.Windows.Forms.Padding]::new(4, 5, 0, 5)
-            $button.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-            $button.BackColor = $colorPanel
-            $button.FlatAppearance.BorderSize = 1
-            $button.FlatAppearance.MouseOverBackColor = $colorButtonHover
-            $button.FlatAppearance.MouseDownBackColor = $colorButtonDown
-            return $button
-        }
+        $pathLabel = [System.Windows.Forms.Label]::new()
+        $pathLabel.Text = "配置文件: $($script:modelsJsonPath)"
+        $pathLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $pathLabel.AutoEllipsis = $true
+        $pathLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $pathLabel.Margin = [System.Windows.Forms.Padding]::Empty
+        $layout.Controls.Add($pathLabel, 0, 0)
 
-        # 模型来源选择
-        $sourceGroup = [System.Windows.Forms.GroupBox]::new()
-        $sourceGroup.Text = '模型来源'
-        $sourceGroup.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $sourceGroup.Margin = [System.Windows.Forms.Padding]::new(0, 2, 0, 2)
-        $sourceLayout = [System.Windows.Forms.TableLayoutPanel]::new()
-        $sourceLayout.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $sourceLayout.ColumnCount = 1
-        $sourceLayout.RowCount = 4
-        [void]$sourceLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-        [void]$sourceLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 28))
-        [void]$sourceLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 46))
-        [void]$sourceLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 30))
-        [void]$sourceLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-        $sourceLayout.Padding = [System.Windows.Forms.Padding]::new(10, 2, 10, 2)
-        $sourceGroup.Controls.Add($sourceLayout)
+        $statusLabel = [System.Windows.Forms.Label]::new()
+        $statusLabel.Font = $smallFont
+        $statusLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $statusLabel.AutoEllipsis = $true
+        $statusLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
+        $statusLabel.Margin = [System.Windows.Forms.Padding]::Empty
+        $layout.Controls.Add($statusLabel, 0, 1)
 
-        $autoSourceRadio = [System.Windows.Forms.RadioButton]::new()
-        $autoSourceRadio.Text = '默认自动识别 .codebuddy\models.json 中的模型'
-        $autoSourceRadio.AutoSize = $false
-        $autoSourceRadio.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $autoSourceRadio.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-        $autoSourceRadio.Margin = [System.Windows.Forms.Padding]::Empty
-        $sourceLayout.Controls.Add($autoSourceRadio, 0, 0)
-
-        $autoStatusLabel = [System.Windows.Forms.Label]::new()
-        $autoStatusLabel.Text = "文件: $($autoInfo['path'])`n状态: $autoStatusText"
-        $autoStatusLabel.Font = $smallFont
-        $autoStatusLabel.ForeColor = if ($autoInfo['ok']) { $colorMuted } else { $colorNotice }
-        $autoStatusLabel.AutoSize = $false
-        $autoStatusLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $autoStatusLabel.AutoEllipsis = $true
-        $autoStatusLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-        $autoStatusLabel.Margin = [System.Windows.Forms.Padding]::new(22, 0, 0, 0)
-        $sourceLayout.Controls.Add($autoStatusLabel, 0, 1)
-
-        $manualSourceRadio = [System.Windows.Forms.RadioButton]::new()
-        $manualSourceRadio.Text = '手动配置模型接口（v1 地址）'
-        $manualSourceRadio.AutoSize = $false
-        $manualSourceRadio.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $manualSourceRadio.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-        $manualSourceRadio.Margin = [System.Windows.Forms.Padding]::Empty
-        $sourceLayout.Controls.Add($manualSourceRadio, 0, 2)
-
-        $sourceHintLabel = [System.Windows.Forms.Label]::new()
-        $sourceHintLabel.Text = '自动识别失败时会回退到手动接口配置；手动配置会保存到本脚本同目录的配置文件中。'
-        $sourceHintLabel.Font = $smallFont
-        $sourceHintLabel.ForeColor = $colorMuted
-        $sourceHintLabel.AutoSize = $false
-        $sourceHintLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $sourceHintLabel.AutoEllipsis = $true
-        $sourceHintLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-        $sourceHintLabel.Margin = [System.Windows.Forms.Padding]::new(22, 0, 0, 0)
-        $sourceLayout.Controls.Add($sourceHintLabel, 0, 3)
-        $layout.Controls.Add($sourceGroup, 0, 0)
-
-        # 手动接口配置
-        $manualGroup = [System.Windows.Forms.GroupBox]::new()
-        $manualGroup.Text = '手动接口配置'
-        $manualGroup.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $manualGroup.Margin = [System.Windows.Forms.Padding]::new(0, 2, 0, 2)
-        $manualLayout = [System.Windows.Forms.TableLayoutPanel]::new()
-        $manualLayout.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $manualLayout.ColumnCount = 3
-        $manualLayout.RowCount = 4
-        [void]$manualLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Absolute, 112))
-        [void]$manualLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-        [void]$manualLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Absolute, 116))
-        [void]$manualLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 46))
-        [void]$manualLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 46))
-        [void]$manualLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 46))
-        [void]$manualLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-        $manualLayout.Padding = [System.Windows.Forms.Padding]::new(10, 2, 10, 4)
-        $manualGroup.Controls.Add($manualLayout)
-
-        $baseUrlLabel = New-SettingsLabel -Text '接口地址:'
-        $baseUrlTextBox = New-SettingsTextBox -Text ([string]$script:agentConfig['baseUrl'])
-        $fetchModelsButton = New-SettingsSecondaryButton -Text '获取模型'
-        $manualLayout.Controls.Add($baseUrlLabel, 0, 0)
-        $manualLayout.Controls.Add($baseUrlTextBox, 1, 0)
-        $manualLayout.Controls.Add($fetchModelsButton, 2, 0)
-
-        $modelLabel = New-SettingsLabel -Text '模型:'
-        $manualModelComboBox = [System.Windows.Forms.ComboBox]::new()
-        $manualModelComboBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDown
-        $manualModelComboBox.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-        $manualModelComboBox.Font = $mainFont
-        $manualModelComboBox.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $manualModelComboBox.Margin = [System.Windows.Forms.Padding]::new(0, 7, 8, 7)
-        $manualModelComboBox.DropDownWidth = 480
-        $initialManualModel = [string]$script:agentConfig['model']
-        if (-not [string]::IsNullOrWhiteSpace($initialManualModel)) { $manualModelComboBox.Text = $initialManualModel }
-        $manualLayout.Controls.Add($modelLabel, 0, 1)
-        $manualLayout.Controls.Add($manualModelComboBox, 1, 1)
-        $manualLayout.SetColumnSpan($manualModelComboBox, 2)
-
-        $apiKeyLabel = New-SettingsLabel -Text 'API Key:'
-        $apiKeyTextBox = New-SettingsTextBox -Text ([string]$script:agentConfig['apiKey'])
-        $apiKeyTextBox.UseSystemPasswordChar = $true
-        $showApiKeyCheckBox = [System.Windows.Forms.CheckBox]::new()
-        $showApiKeyCheckBox.Text = '显示'
-        $showApiKeyCheckBox.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $showApiKeyCheckBox.Margin = [System.Windows.Forms.Padding]::new(4, 6, 0, 6)
-        $showApiKeyCheckBox.Font = $smallFont
-        $manualLayout.Controls.Add($apiKeyLabel, 0, 2)
-        $manualLayout.Controls.Add($apiKeyTextBox, 1, 2)
-        $manualLayout.Controls.Add($showApiKeyCheckBox, 2, 2)
-
-        $manualStatusLabel = [System.Windows.Forms.Label]::new()
-        $manualStatusLabel.Text = '填写接口地址和 API Key 后点击「获取模型」；也可以直接输入模型 ID 后点击「保存」。'
-        $manualStatusLabel.Font = $smallFont
-        $manualStatusLabel.ForeColor = $colorMuted
-        $manualStatusLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $manualStatusLabel.AutoSize = $false
-        $manualStatusLabel.AutoEllipsis = $true
-        $manualStatusLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-        $manualStatusLabel.Margin = [System.Windows.Forms.Padding]::new(0, 2, 0, 0)
-        $manualLayout.Controls.Add($manualStatusLabel, 0, 3)
-        $manualLayout.SetColumnSpan($manualStatusLabel, 3)
-        $layout.Controls.Add($manualGroup, 1, 1)
-
-        # 工作目录
-        $workDirPanel = [System.Windows.Forms.TableLayoutPanel]::new()
-        $workDirPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $workDirPanel.ColumnCount = 3
-        $workDirPanel.RowCount = 1
-        [void]$workDirPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Absolute, 112))
-        [void]$workDirPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-        [void]$workDirPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Absolute, 116))
-        [void]$workDirPanel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-        $workDirPanel.Margin = [System.Windows.Forms.Padding]::new(0, 2, 0, 2)
-        $workDirLabel = New-SettingsLabel -Text '默认工作目录:'
-        $workDirTextBox = New-SettingsTextBox -Text ([string]$script:agentConfig['workingDirectory'])
-        $browseButton = New-SettingsSecondaryButton -Text '浏览'
-        $workDirPanel.Controls.Add($workDirLabel, 0, 0)
-        $workDirPanel.Controls.Add($workDirTextBox, 1, 0)
-        $workDirPanel.Controls.Add($browseButton, 2, 0)
-        $layout.Controls.Add($workDirPanel, 0, 2)
-
-        $noteLabel = [System.Windows.Forms.Label]::new()
-        $noteLabel.Text = "模型文件: $($script:modelsJsonPath)`n配置文件: MyLLMAgent.config.json（脚本同目录）`n提示: 接口一般以 /v1 结尾（自动补全）；默认工作目录用于新建会话，顶部「会话目录」按钮或页签右键可单独设置当前会话的目录。"
-        $noteLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
-        $noteLabel.AutoSize = $false
-        $noteLabel.Font = $smallFont
-        $noteLabel.ForeColor = $colorMuted
-        $noteLabel.TextAlign = [System.Drawing.ContentAlignment]::TopLeft
-        $noteLabel.Margin = [System.Windows.Forms.Padding]::new(0, 4, 0, 4)
-        $layout.Controls.Add($noteLabel, 0, 3)
+        $infoTextBox = [System.Windows.Forms.TextBox]::new()
+        $infoTextBox.Multiline = $true
+        $infoTextBox.ReadOnly = $true
+        $infoTextBox.TabStop = $false
+        $infoTextBox.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
+        $infoTextBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+        $infoTextBox.BackColor = [System.Drawing.Color]::White
+        $infoTextBox.ForeColor = $colorText
+        $infoTextBox.Font = $smallFont
+        $infoTextBox.Dock = [System.Windows.Forms.DockStyle]::Fill
+        $infoTextBox.Margin = [System.Windows.Forms.Padding]::new(0, 2, 0, 8)
+        $layout.Controls.Add($infoTextBox, 0, 2)
 
         $buttonPanel = [System.Windows.Forms.FlowLayoutPanel]::new()
         $buttonPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
         $buttonPanel.FlowDirection = [System.Windows.Forms.FlowDirection]::RightToLeft
         $buttonPanel.WrapContents = $false
         $buttonPanel.Padding = [System.Windows.Forms.Padding]::new(0, 8, 0, 0)
-        $layout.Controls.Add($buttonPanel, 0, 4)
+        $layout.Controls.Add($buttonPanel, 0, 3)
 
-        # 事件处理器通过脚本作用域上下文访问对话框控件
         $script:settingsUi = @{
             dialog = $dialog
-            autoRadio = $autoSourceRadio
-            manualRadio = $manualSourceRadio
-            manualGroup = $manualGroup
-            baseUrlTextBox = $baseUrlTextBox
-            apiKeyTextBox = $apiKeyTextBox
-            modelComboBox = $manualModelComboBox
-            workDirTextBox = $workDirTextBox
-            statusLabel = $manualStatusLabel
-            fetchButton = $fetchModelsButton
-            autoStatusText = $autoStatusText
+            statusLabel = $statusLabel
+            infoTextBox = $infoTextBox
         }
 
-        if ($initialSource -eq 'manual') { $manualSourceRadio.Checked = $true } else { $autoSourceRadio.Checked = $true }
-        $manualGroup.Enabled = $manualSourceRadio.Checked
-
-        $sourceRadioChanged = {
-            param($EventSender, $EventArgs)
-            $uiContext = $script:settingsUi
-            if ($null -ne $uiContext) {
-                $uiContext['manualGroup'].Enabled = [bool]$uiContext['manualRadio'].Checked
-            }
-        }
-        $autoSourceRadio.Add_CheckedChanged($sourceRadioChanged)
-        $manualSourceRadio.Add_CheckedChanged($sourceRadioChanged)
-
-        $showApiKeyCheckBox.Add_CheckedChanged({
-            param($EventSender, $EventArgs)
-            $apiKeyBox = $script:settingsUi['apiKeyTextBox']
-            if ($null -ne $apiKeyBox) {
-                $apiKeyBox.UseSystemPasswordChar = (-not $EventSender.Checked)
-            }
-        })
-
-        $browseButton.Add_Click({
-            $uiContext = $script:settingsUi
-            $dialogWindow = $uiContext['dialog']
-            $workDirBox = $uiContext['workDirTextBox']
-            $folderDialog = [System.Windows.Forms.FolderBrowserDialog]::new()
-            $folderDialog.Description = '选择 Agent 工作目录'
-            $folderDialog.ShowNewFolderButton = $true
-            if ([System.IO.Directory]::Exists($workDirBox.Text)) {
-                $folderDialog.SelectedPath = $workDirBox.Text
-            }
-            try {
-                if ($folderDialog.ShowDialog($dialogWindow) -eq [System.Windows.Forms.DialogResult]::OK) {
-                    $workDirBox.Text = $folderDialog.SelectedPath
-                }
-            } finally {
-                $folderDialog.Dispose()
-            }
-        })
-
-        $fetchModelsButton.Add_Click({
-            $uiContext = $script:settingsUi
-            $dialogWindow = $uiContext['dialog']
-            $urlBox = $uiContext['baseUrlTextBox']
-            $keyBox = $uiContext['apiKeyTextBox']
-            $modelBox = $uiContext['modelComboBox']
-            $statusLabel = $uiContext['statusLabel']
-            $fetchUrl = ConvertTo-NormalizedBaseUrl -BaseUrl $urlBox.Text
-            $parsedUri = $null
-            if (-not [System.Uri]::TryCreate($fetchUrl, [System.UriKind]::Absolute, [ref]$parsedUri) -or ($parsedUri.Scheme -ne 'http' -and $parsedUri.Scheme -ne 'https')) {
-                [System.Windows.Forms.MessageBox]::Show($dialogWindow, '接口地址不是有效的 http/https 地址。', '获取模型列表', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-                $urlBox.Focus()
-                return
-            }
-            $urlBox.Text = $fetchUrl
-            $fetchKey = $keyBox.Text.Trim()
-            $previousCursor = $dialogWindow.Cursor
-            $dialogWindow.Cursor = [System.Windows.Forms.Cursors]::WaitCursor
-            try {
-                $listResult = Get-AgentModelList -BaseUrl $fetchUrl -ApiKey $fetchKey -TimeoutSeconds 10
-            } finally {
-                $dialogWindow.Cursor = $previousCursor
-            }
-            if (-not $listResult['ok']) {
-                $statusLabel.Text = '获取失败: ' + [string]$listResult['error']
-                $statusLabel.ForeColor = $colorError
-                [System.Windows.Forms.MessageBox]::Show($dialogWindow, ('获取模型列表失败: ' + [string]$listResult['error']), '获取模型列表', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-                return
-            }
-            $modelIds = @()
-            $seenModels = @{}
-            foreach ($modelItem in @($listResult['models'])) {
-                $modelId = [string]$modelItem
-                if ([string]::IsNullOrWhiteSpace($modelId)) { continue }
-                if ($seenModels.ContainsKey($modelId)) { continue }
-                $seenModels[$modelId] = $true
-                $modelIds += $modelId
-            }
-            if ($modelIds.Count -eq 0) {
-                $statusLabel.Text = '获取失败: 模型列表为空'
-                $statusLabel.ForeColor = $colorError
-                [System.Windows.Forms.MessageBox]::Show($dialogWindow, '模型列表为空，请确认接口地址和 API Key。', '获取模型列表', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-                return
-            }
-            $currentModelText = $modelBox.Text.Trim()
-            $modelBox.Items.Clear()
-            foreach ($modelId in $modelIds) { [void]$modelBox.Items.Add($modelId) }
-            if (-not [string]::IsNullOrWhiteSpace($currentModelText) -and $modelBox.FindStringExact($currentModelText) -ge 0) {
-                $modelBox.SelectedItem = $currentModelText
-            } elseif ([string]::IsNullOrWhiteSpace($currentModelText)) {
-                $modelBox.SelectedIndex = 0
-            } else {
-                $modelBox.Text = $currentModelText
-            }
-            $statusLabel.Text = "已获取 $($modelIds.Count) 个模型，请选择或直接输入模型 ID。"
-            $statusLabel.ForeColor = $colorAssistant
-        })
+        $dialogInfo = Get-Agent-ModelsJsonOptions
+        Update-Agent-SettingsInfo -Context $script:settingsUi -LoadOk ([bool]$dialogInfo['ok']) -LoadError ([string]$dialogInfo['error'])
 
         $cancelButton = [System.Windows.Forms.Button]::new()
-        $cancelButton.Text = '取消'
-        $cancelButton.Size = [System.Drawing.Size]::new(94, 34)
+        $cancelButton.Text = '关闭'
+        $cancelButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '关闭' -Font $mainFont -MinWidth 94), 34)
         $cancelButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
         $cancelButton.BackColor = $colorPanel
         $cancelButton.FlatAppearance.BorderSize = 1
@@ -5427,138 +5439,73 @@ try {
         $cancelButton.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
         $buttonPanel.Controls.Add($cancelButton)
 
-        $saveButton = [System.Windows.Forms.Button]::new()
-        $saveButton.Text = '保存'
-        $saveButton.Size = [System.Drawing.Size]::new(94, 34)
-        $saveButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-        $saveButton.BackColor = $colorAccent
-        $saveButton.ForeColor = [System.Drawing.Color]::White
-        $saveButton.FlatAppearance.BorderSize = 0
-        $saveButton.FlatAppearance.MouseOverBackColor = $colorAccentDark
-        $saveButton.FlatAppearance.MouseDownBackColor = $colorAccentDarker
-        $saveButton.Add_Click({
+        $openConfigButton = [System.Windows.Forms.Button]::new()
+        $openConfigButton.Text = '打开配置文件'
+        $openConfigButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '打开配置文件' -Font $mainFont -MinWidth 110), 34)
+        $openConfigButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+        $openConfigButton.BackColor = $colorPanel
+        $openConfigButton.FlatAppearance.BorderSize = 1
+        $openConfigButton.FlatAppearance.MouseOverBackColor = $colorButtonHover
+        $openConfigButton.FlatAppearance.MouseDownBackColor = $colorButtonDown
+        $openConfigButton.Add_Click({
             $uiContext = $script:settingsUi
+            if ($null -eq $uiContext) { return }
             $dialogWindow = $uiContext['dialog']
-            $workDirBox = $uiContext['workDirTextBox']
-            $newWorkDir = [System.Environment]::ExpandEnvironmentVariables($workDirBox.Text.Trim())
-            if ([string]::IsNullOrWhiteSpace($newWorkDir)) { $newWorkDir = $scriptDirectory }
-            if (-not [System.IO.Path]::IsPathRooted($newWorkDir)) {
-                $newWorkDir = [System.IO.Path]::Combine($scriptDirectory, $newWorkDir)
-            }
-            try { $newWorkDir = [System.IO.Path]::GetFullPath($newWorkDir) } catch { }
-            if (-not [System.IO.Directory]::Exists($newWorkDir)) {
-                [System.Windows.Forms.MessageBox]::Show($dialogWindow, "工作目录不存在: $newWorkDir", 'MyLLMAgent 设置', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-                $workDirBox.Focus()
+            $configPath = [string]$script:modelsJsonPath
+            if ([string]::IsNullOrWhiteSpace($configPath) -or -not [System.IO.File]::Exists($configPath)) {
+                [System.Windows.Forms.MessageBox]::Show($dialogWindow, "配置文件不存在: $configPath", 'MyLLMAgent 全局设置', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
                 return
             }
-
-            $selectedSource = if ($uiContext['manualRadio'].Checked) { 'manual' } else { 'auto' }
-            $newConfig = Copy-AgentConfigDictionary -Source $script:agentConfig
-            $newConfig['workingDirectory'] = $newWorkDir
-            $savedLines = @()
-            if ($selectedSource -eq 'manual') {
-                $baseUrlBox = $uiContext['baseUrlTextBox']
-                $apiKeyBox = $uiContext['apiKeyTextBox']
-                $modelBox = $uiContext['modelComboBox']
-                $newBaseUrl = ConvertTo-NormalizedBaseUrl -BaseUrl $baseUrlBox.Text
-                $parsedUri = $null
-                if (-not [System.Uri]::TryCreate($newBaseUrl, [System.UriKind]::Absolute, [ref]$parsedUri) -or ($parsedUri.Scheme -ne 'http' -and $parsedUri.Scheme -ne 'https')) {
-                    [System.Windows.Forms.MessageBox]::Show($dialogWindow, '接口地址不是有效的 http/https 地址。', 'MyLLMAgent 设置', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-                    $baseUrlBox.Focus()
-                    return
-                }
-                if ($newBaseUrl -notmatch '(?i)/v\d+[a-z0-9.]*$') {
-                    [System.Windows.Forms.MessageBox]::Show($dialogWindow, "接口地址格式无效:`n$newBaseUrl", 'MyLLMAgent 设置', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-                    $baseUrlBox.Focus()
-                    return
-                }
-                $newModelText = $modelBox.Text.Trim()
-                if ([string]::IsNullOrWhiteSpace($newModelText)) {
-                    [System.Windows.Forms.MessageBox]::Show($dialogWindow, '请选择或输入模型 ID。', 'MyLLMAgent 设置', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning) | Out-Null
-                    $modelBox.Focus()
-                    return
-                }
-                $newConfig['modelSource'] = 'manual'
-                $newConfig['baseUrl'] = $newBaseUrl
-                $newConfig['apiKey'] = $apiKeyBox.Text.Trim()
-                $newConfig['model'] = $newModelText
-                $savedLines += '模型来源: 手动配置'
-                $savedLines += "接口地址: $newBaseUrl"
-                $savedLines += "模型: $newModelText"
-            } else {
-                $newConfig['modelSource'] = 'auto'
-                $savedLines += '模型来源: 自动识别 .codebuddy\models.json'
-                $savedLines += "模型文件: $($script:modelsJsonPath)"
-                $savedLines += "自动识别状态: $($uiContext['autoStatusText'])"
-            }
-
             try {
-                Save-Agent-ConfigFile -Config $newConfig
+                Start-Process -FilePath $configPath
             } catch {
-                [System.Windows.Forms.MessageBox]::Show($dialogWindow, ('保存配置文件失败: ' + $_.Exception.Message), 'MyLLMAgent 设置', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
-                return
+                [System.Windows.Forms.MessageBox]::Show($dialogWindow, ('打开配置文件失败: ' + $_.Exception.Message), 'MyLLMAgent 全局设置', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null
             }
-
-            $script:agentConfig = $newConfig
-            $script:selectedModel = [string]$newConfig['model']
-            $script:selectedModelOption = $null
-            Copy-AgentManualConfigToActive
-            # 全局默认工作目录变更时，同步尚未单独设置目录的会话
-            foreach ($sessionId in @($script:sessionOrder.ToArray())) {
-                $existingSession = Get-Agent-Session -SessionId $sessionId
-                if ($null -ne $existingSession -and -not [bool]$existingSession['customWorkingDirectory']) {
-                    $existingSession['workingDirectory'] = $newWorkDir
-                }
-            }
-            Update-Agent-HeaderInfo
-            $savedLines += "全局默认工作目录: $newWorkDir"
-            $savedLines += "配置文件: $($script:configFilePath)"
-            $script:settingsReloadMode = $selectedSource
-            $activeSession = Get-Agent-Session
-            if ($null -ne $activeSession) {
-                Add-Agent-ChatBlock -Session $activeSession -Title '系统' -Body ("设置已保存。`n" + ($savedLines -join "`n")) -TitleColor $colorMuted -BodyColor $colorText -ForceScroll $true
-            }
-            $dialogWindow.DialogResult = [System.Windows.Forms.DialogResult]::OK
-            $dialogWindow.Close()
         })
-        $buttonPanel.Controls.Add($saveButton)
+        $buttonPanel.Controls.Add($openConfigButton)
 
-        $dialog.AcceptButton = $saveButton
+        $reloadConfigButton = [System.Windows.Forms.Button]::new()
+        $reloadConfigButton.Text = '重新加载'
+        $reloadConfigButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '重新加载' -Font $mainFont -MinWidth 94), 34)
+        $reloadConfigButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+        $reloadConfigButton.BackColor = $colorAccent
+        $reloadConfigButton.ForeColor = [System.Drawing.Color]::White
+        $reloadConfigButton.FlatAppearance.BorderSize = 0
+        $reloadConfigButton.FlatAppearance.MouseOverBackColor = $colorAccentDark
+        $reloadConfigButton.FlatAppearance.MouseDownBackColor = $colorAccentDarker
+        $reloadConfigButton.Add_Click({
+            $uiContext = $script:settingsUi
+            if ($null -eq $uiContext) { return }
+            $reloadResult = Reload-Agent-ConfigFromFile
+            $autoResult = Load-Agent-ModelFromModelsJson
+            $isOk = ([bool]$reloadResult['ok'] -and [bool]$autoResult['ok'])
+            $errorText = if (-not [bool]$reloadResult['ok']) { [string]$reloadResult['error'] } else { [string]$autoResult['error'] }
+            Update-Agent-SettingsInfo -Context $uiContext -LoadOk $isOk -LoadError $errorText
+            $activeSession = Get-Agent-Session
+            if ($isOk) {
+                if ($null -ne $activeSession -and -not [bool]$activeSession['busy']) {
+                    Update-Agent-IdleStatus -Session $activeSession
+                }
+            } elseif ($null -ne $activeSession) {
+                Add-Agent-ChatBlock -Session $activeSession -Title '提示' -Body ("读取 models.json 失败（$($autoResult['path'])）：$errorText") -TitleColor $colorNotice -BodyColor $colorNotice
+            }
+        })
+        $buttonPanel.Controls.Add($reloadConfigButton)
+
+        $dialog.AcceptButton = $cancelButton
         $dialog.CancelButton = $cancelButton
-        $script:settingsReloadMode = ''
         try {
             [void]$dialog.ShowDialog($script:mainForm)
         } finally {
             try { $dialog.Dispose() } catch { }
             $script:settingsUi = $null
         }
-
-        $reloadMode = [string]$script:settingsReloadMode
-        if ($reloadMode -eq 'manual') {
-            Copy-AgentManualConfigToActive
-            Start-Agent-ModelLoad
-        } elseif ($reloadMode -eq 'auto') {
-            $autoResult = Load-Agent-ModelFromModelsJson
-            if (-not $autoResult['ok']) {
-                $activeSession = Get-Agent-Session
-                if ($null -ne $activeSession) {
-                    Add-Agent-ChatBlock -Session $activeSession -Title '提示' -Body ("读取 models.json 失败（$($autoResult['path'])）：$($autoResult['error'])。已回退到手动接口配置。") -TitleColor $colorNotice -BodyColor $colorNotice
-                }
-                Copy-AgentManualConfigToActive
-                Start-Agent-ModelLoad
-            } else {
-                $activeSession = Get-Agent-Session
-                if ($null -ne $activeSession -and -not [bool]$activeSession['busy']) {
-                    Update-Agent-IdleStatus -Session $activeSession
-                }
-            }
-        }
     }
 
     # 主窗口
     $mainForm = [System.Windows.Forms.Form]::new()
     $script:mainForm = $mainForm
-    $mainForm.Text = 'MyLLMAgent 本地 Agent'
+    $mainForm.Text = 'MyLLMAgent'
     $mainForm.Size = [System.Drawing.Size]::new(1180, 840)
     $mainForm.MinimumSize = [System.Drawing.Size]::new(900, 640)
     $mainForm.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
@@ -5588,142 +5535,35 @@ try {
     $appWindowIcon = [System.Drawing.Icon]::FromHandle($appIconBitmap.GetHicon())
     $mainForm.Icon = $appWindowIcon
 
-    # 主布局：顶部信息栏 + 页签/模型栏 + 对话历史 + 消息队列 + 输入区域
+    # 主布局：顶部单行栏（页签 + 模型/刷新/会话目录/全局设置）+ 对话历史 + 消息队列 + 输入区域
     $mainLayout = [System.Windows.Forms.TableLayoutPanel]::new()
     $mainLayout.Dock = [System.Windows.Forms.DockStyle]::Fill
     $mainLayout.ColumnCount = 1
-    $mainLayout.RowCount = 5
+    $mainLayout.RowCount = 4
     [void]$mainLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-    [void]$mainLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 38))
     [void]$mainLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 42))
     [void]$mainLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
     [void]$mainLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::AutoSize, 0))
-    [void]$mainLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 112))
+    [void]$mainLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 144))
     $mainLayout.Margin = [System.Windows.Forms.Padding]::Empty
     $mainForm.Controls.Add($mainLayout)
 
-    # 顶部信息栏（不再重复显示与窗口标题相同的标题文字）
-    $headerPanel = [System.Windows.Forms.Panel]::new()
-    $headerPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $headerPanel.BackColor = [System.Drawing.Color]::White
-    $headerPanel.Padding = [System.Windows.Forms.Padding]::new(16, 3, 12, 3)
-    $headerPanel.Margin = [System.Windows.Forms.Padding]::Empty
-    $headerPanel.Add_Paint({
-        param($EventSender, $PaintEventArgs)
-        $borderPen = [System.Drawing.Pen]::new($colorBorder, 1)
-        try {
-            $PaintEventArgs.Graphics.DrawLine($borderPen, 0, $EventSender.ClientSize.Height - 1, $EventSender.ClientSize.Width, $EventSender.ClientSize.Height - 1)
-        } finally {
-            $borderPen.Dispose()
-        }
-    })
-    $mainLayout.Controls.Add($headerPanel, 0, 0)
 
-    $headerLayout = [System.Windows.Forms.TableLayoutPanel]::new()
-    $headerLayout.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $headerLayout.ColumnCount = 2
-    $headerLayout.RowCount = 1
-    [void]$headerLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-    [void]$headerLayout.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-    [void]$headerLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
-    $headerLayout.Margin = [System.Windows.Forms.Padding]::Empty
-    $headerPanel.Controls.Add($headerLayout)
-
-    $subtitleLabel = [System.Windows.Forms.Label]::new()
-    $subtitleLabel.Text = ''
-    $subtitleLabel.Font = $smallFont
-    $subtitleLabel.ForeColor = $colorMuted
-    $subtitleLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $subtitleLabel.TextAlign = [System.Drawing.ContentAlignment]::MiddleLeft
-    $subtitleLabel.AutoEllipsis = $true
-    $subtitleLabel.Margin = [System.Windows.Forms.Padding]::new(0, 0, 8, 0)
-    $headerLayout.Controls.Add($subtitleLabel, 0, 0)
-    $script:subtitleLabel = $subtitleLabel
-
-    $headerButtons = [System.Windows.Forms.FlowLayoutPanel]::new()
-    $headerButtons.AutoSize = $true
-    $headerButtons.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
-    $headerButtons.WrapContents = $false
-    $headerButtons.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
-    $headerButtons.Anchor = [System.Windows.Forms.AnchorStyles]::Right
-    $headerButtons.Margin = [System.Windows.Forms.Padding]::Empty
-    $headerButtons.Padding = [System.Windows.Forms.Padding]::new(0, 2, 0, 0)
-    $headerLayout.Controls.Add($headerButtons, 1, 0)
-
-    $tokenLabel = [System.Windows.Forms.Label]::new()
-    $tokenLabel.Text = 'Token: 0'
-    $tokenLabel.Font = $smallFont
-    $tokenLabel.ForeColor = $colorMuted
-    $tokenLabel.AutoSize = $true
-    $tokenLabel.Anchor = [System.Windows.Forms.AnchorStyles]::Left
-    $tokenLabel.Margin = [System.Windows.Forms.Padding]::new(0, 8, 10, 0)
-    $headerButtons.Controls.Add($tokenLabel)
-    $script:tokenLabel = $tokenLabel
-
-    $statusLabel = [System.Windows.Forms.Label]::new()
-    $statusLabel.Text = '就绪'
-    $statusLabel.Font = $smallFont
-    $statusLabel.ForeColor = $colorMuted
-    $statusLabel.AutoSize = $true
-    $statusLabel.Anchor = [System.Windows.Forms.AnchorStyles]::Left
-    $statusLabel.Margin = [System.Windows.Forms.Padding]::new(0, 8, 10, 0)
-    $headerButtons.Controls.Add($statusLabel)
-    $script:statusLabel = $statusLabel
-
-    $settingsButton = [System.Windows.Forms.Button]::new()
-    $settingsButton.Text = '设置'
-    $settingsButton.Size = [System.Drawing.Size]::new(74, 30)
-    $settingsButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-    $settingsButton.BackColor = $colorPanel
-    $settingsButton.ForeColor = $colorText
-    $settingsButton.FlatAppearance.BorderSize = 1
-    $settingsButton.FlatAppearance.MouseOverBackColor = $colorButtonHover
-    $settingsButton.FlatAppearance.MouseDownBackColor = $colorButtonDown
-    $settingsButton.Margin = [System.Windows.Forms.Padding]::new(0, 1, 0, 0)
-    $settingsButton.Add_Click({
-        Show-Agent-SettingsDialog
-        if ($null -ne $script:inputTextBox -and -not $script:inputTextBox.IsDisposed) {
-            $script:inputTextBox.Focus()
-        }
-    })
-    $headerButtons.Controls.Add($settingsButton)
-    $script:settingsButton = $settingsButton
-
-    $sessionDirButton = [System.Windows.Forms.Button]::new()
-    $sessionDirButton.Text = '会话目录'
-    $sessionDirButton.Size = [System.Drawing.Size]::new(82, 30)
-    $sessionDirButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-    $sessionDirButton.BackColor = $colorPanel
-    $sessionDirButton.ForeColor = $colorText
-    $sessionDirButton.FlatAppearance.BorderSize = 1
-    $sessionDirButton.FlatAppearance.MouseOverBackColor = $colorButtonHover
-    $sessionDirButton.FlatAppearance.MouseDownBackColor = $colorButtonDown
-    $sessionDirButton.Margin = [System.Windows.Forms.Padding]::new(0, 1, 8, 0)
-    $sessionDirButton.Add_Click({
-        Open-Agent-SessionWorkingDirectoryDialog -SessionId $script:activeSessionId
-        if ($null -ne $script:inputTextBox -and -not $script:inputTextBox.IsDisposed) {
-            $script:inputTextBox.Focus()
-        }
-    })
-    # 将“会话目录”按钮放在“设置”按钮左侧
-    $headerButtons.Controls.Add($sessionDirButton)
-    $headerButtons.Controls.SetChildIndex($sessionDirButton, $headerButtons.Controls.Count - 2)
-
-    # 页签与模型选择栏
+    # 顶部单行栏：左侧页签，右侧模型列表、刷新按钮、会话目录设置、全局设置
     $tabBarPanel = [System.Windows.Forms.Panel]::new()
     $tabBarPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $tabBarPanel.BackColor = $colorPanel
+    $tabBarPanel.BackColor = $colorTopBar
     $tabBarPanel.Margin = [System.Windows.Forms.Padding]::Empty
     $tabBarPanel.Add_Paint({
         param($EventSender, $PaintEventArgs)
-        $borderPen = [System.Drawing.Pen]::new($colorBorder, 1)
+        $borderPen = [System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(214, 226, 245), 1)
         try {
             $PaintEventArgs.Graphics.DrawLine($borderPen, 0, $EventSender.ClientSize.Height - 1, $EventSender.ClientSize.Width, $EventSender.ClientSize.Height - 1)
         } finally {
             $borderPen.Dispose()
         }
     })
-    $mainLayout.Controls.Add($tabBarPanel, 0, 1)
+    $mainLayout.Controls.Add($tabBarPanel, 0, 0)
 
     $tabBarLayout = [System.Windows.Forms.TableLayoutPanel]::new()
     $tabBarLayout.Dock = [System.Windows.Forms.DockStyle]::Fill
@@ -5741,7 +5581,7 @@ try {
     $tabFlow.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
     $tabFlow.WrapContents = $false
     $tabFlow.AutoScroll = $true
-    $tabFlow.BackColor = $colorPanel
+    $tabFlow.BackColor = $colorTopBar
     $tabFlow.Margin = [System.Windows.Forms.Padding]::Empty
     $tabFlow.Padding = [System.Windows.Forms.Padding]::new(0, 0, 0, 0)
     $tabBarLayout.Controls.Add($tabFlow, 0, 0)
@@ -5749,13 +5589,13 @@ try {
 
     $newTabButton = [System.Windows.Forms.Button]::new()
     $newTabButton.Text = '+'
-    $newTabButton.Font = [System.Drawing.Font]::new('Microsoft YaHei', 12, [System.Drawing.FontStyle]::Bold)
+    $newTabButton.Font = [System.Drawing.Font]::new('Microsoft YaHei UI', 12, [System.Drawing.FontStyle]::Bold)
     $newTabButton.Size = [System.Drawing.Size]::new(30, 28)
     $newTabButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-    $newTabButton.BackColor = $colorPanel
-    $newTabButton.ForeColor = $colorMuted
+    $newTabButton.BackColor = $colorTopBar
+    $newTabButton.ForeColor = $colorTabText
     $newTabButton.FlatAppearance.BorderSize = 0
-    $newTabButton.FlatAppearance.MouseOverBackColor = $colorButtonHover
+    $newTabButton.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(226, 234, 250)
     $newTabButton.FlatAppearance.MouseDownBackColor = $colorButtonDown
     $newTabButton.Margin = [System.Windows.Forms.Padding]::new(2, 6, 0, 0)
     $newTabButton.Add_Click({
@@ -5831,34 +5671,38 @@ try {
     })
     $script:tabContextMenu = $tabContextMenu
 
-    $modelPanel = [System.Windows.Forms.TableLayoutPanel]::new()
-    $modelPanel.AutoSize = $true
-    $modelPanel.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
-    $modelPanel.ColumnCount = 3
-    $modelPanel.RowCount = 1
-    $modelPanel.Margin = [System.Windows.Forms.Padding]::Empty
-    $modelPanel.Anchor = [System.Windows.Forms.AnchorStyles]::Right
-    [void]$modelPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-    [void]$modelPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Absolute, 300))
-    [void]$modelPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
-    [void]$modelPanel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 36))
-    $tabBarLayout.Controls.Add($modelPanel, 1, 0)
+    # 顶部栏右侧：模型列表、刷新按钮、会话目录设置、全局设置
+    $rightBarPanel = [System.Windows.Forms.TableLayoutPanel]::new()
+    $rightBarPanel.AutoSize = $true
+    $rightBarPanel.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
+    $rightBarPanel.ColumnCount = 5
+    $rightBarPanel.RowCount = 1
+    $rightBarPanel.Margin = [System.Windows.Forms.Padding]::Empty
+    $rightBarPanel.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    [void]$rightBarPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
+    [void]$rightBarPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Absolute, 300))
+    [void]$rightBarPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
+    [void]$rightBarPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
+    [void]$rightBarPanel.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
+    [void]$rightBarPanel.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 36))
+    $tabBarLayout.Controls.Add($rightBarPanel, 1, 0)
 
     $modelLabel = [System.Windows.Forms.Label]::new()
     $modelLabel.Text = '模型'
     $modelLabel.Font = $smallFont
-    $modelLabel.ForeColor = $colorMuted
+    $modelLabel.ForeColor = $colorAssistant
     $modelLabel.AutoSize = $true
     $modelLabel.Anchor = [System.Windows.Forms.AnchorStyles]::Left
     $modelLabel.Margin = [System.Windows.Forms.Padding]::new(0, 0, 6, 0)
-    $modelPanel.Controls.Add($modelLabel, 0, 0)
+    $rightBarPanel.Controls.Add($modelLabel, 0, 0)
 
     $modelComboBox = [System.Windows.Forms.ComboBox]::new()
     $modelComboBox.DropDownStyle = [System.Windows.Forms.ComboBoxStyle]::DropDownList
     $modelComboBox.Font = $smallFont
     $modelComboBox.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $modelComboBox.BackColor = [System.Drawing.Color]::White
     $modelComboBox.DropDownWidth = 560
-    $modelComboBox.Margin = [System.Windows.Forms.Padding]::new(0, 6, 6, 6)
+    $modelComboBox.Margin = [System.Windows.Forms.Padding]::new(0, 7, 6, 7)
     $modelComboBox.Anchor = [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
     $modelComboBox.Add_SelectedIndexChanged({
         param($EventSender, $EventArgs)
@@ -5866,40 +5710,98 @@ try {
         $selectedIndex = $EventSender.SelectedIndex
         if ($selectedIndex -lt 0 -or $selectedIndex -ge $script:modelOptions.Count) { return }
         $option = $script:modelOptions[$selectedIndex]
-        Set-Agent-ActiveModelOption -Option $option -Persist
+        Set-Agent-ActiveModelOption -Option $option
     })
-    $modelPanel.Controls.Add($modelComboBox, 1, 0)
+    $rightBarPanel.Controls.Add($modelComboBox, 1, 0)
     $script:modelComboBox = $modelComboBox
 
     $refreshModelsButton = [System.Windows.Forms.Button]::new()
     $refreshModelsButton.Text = '刷新'
     $refreshModelsButton.Font = $smallFont
-    $refreshModelsButton.Size = [System.Drawing.Size]::new(60, 26)
+    $refreshModelsButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '刷新' -Font $smallFont -MinWidth 58), 28)
     $refreshModelsButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
-    $refreshModelsButton.BackColor = $colorBackground
-    $refreshModelsButton.ForeColor = $colorText
+    $refreshModelsButton.BackColor = [System.Drawing.Color]::White
+    $refreshModelsButton.ForeColor = $colorAssistant
     $refreshModelsButton.FlatAppearance.BorderSize = 1
+    $refreshModelsButton.FlatAppearance.BorderColor = $colorBorder
     $refreshModelsButton.FlatAppearance.MouseOverBackColor = $colorButtonHover
     $refreshModelsButton.FlatAppearance.MouseDownBackColor = $colorButtonDown
-    $refreshModelsButton.Margin = [System.Windows.Forms.Padding]::new(0, 6, 0, 4)
-    $refreshModelsButton.Add_Click({
-        Refresh-Agent-ModelSource
+    $refreshModelsButton.Margin = [System.Windows.Forms.Padding]::new(0, 6, 6, 0)
+    $refreshModelsButton.Add_Resize({
+        param($EventSender, $EventArgs)
+        Set-Agent-RoundedRegion -Control $EventSender -Radius 14
     })
-    $modelPanel.Controls.Add($refreshModelsButton, 2, 0)
+    Set-Agent-RoundedRegion -Control $refreshModelsButton -Radius 14
+    $refreshModelsButton.Add_Click({
+        Refresh-Agent-ModelList
+    })
+    $rightBarPanel.Controls.Add($refreshModelsButton, 2, 0)
     $script:refreshModelsButton = $refreshModelsButton
+
+    $sessionDirButton = [System.Windows.Forms.Button]::new()
+    $sessionDirButton.Text = '会话目录'
+    $sessionDirButton.Font = $smallFont
+    $sessionDirButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '会话目录' -Font $smallFont -MinWidth 80), 28)
+    $sessionDirButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $sessionDirButton.BackColor = [System.Drawing.Color]::White
+    $sessionDirButton.ForeColor = $colorAssistant
+    $sessionDirButton.FlatAppearance.BorderSize = 1
+    $sessionDirButton.FlatAppearance.BorderColor = $colorBorder
+    $sessionDirButton.FlatAppearance.MouseOverBackColor = $colorButtonHover
+    $sessionDirButton.FlatAppearance.MouseDownBackColor = $colorButtonDown
+    $sessionDirButton.Margin = [System.Windows.Forms.Padding]::new(0, 6, 6, 0)
+    $sessionDirButton.Add_Resize({
+        param($EventSender, $EventArgs)
+        Set-Agent-RoundedRegion -Control $EventSender -Radius 14
+    })
+    Set-Agent-RoundedRegion -Control $sessionDirButton -Radius 14
+    $sessionDirButton.Add_Click({
+        Open-Agent-SessionWorkingDirectoryDialog -SessionId $script:activeSessionId
+        if ($null -ne $script:inputTextBox -and -not $script:inputTextBox.IsDisposed) {
+            $script:inputTextBox.Focus()
+        }
+    })
+    $rightBarPanel.Controls.Add($sessionDirButton, 3, 0)
+
+    $settingsButton = [System.Windows.Forms.Button]::new()
+    $settingsButton.Text = '全局设置'
+    $settingsButton.Font = $smallFont
+    $settingsButton.Size = [System.Drawing.Size]::new((Get-Agent-TextButtonWidth -Text '全局设置' -Font $smallFont -MinWidth 80), 28)
+    $settingsButton.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $settingsButton.BackColor = [System.Drawing.Color]::White
+    $settingsButton.ForeColor = $colorAssistant
+    $settingsButton.FlatAppearance.BorderSize = 1
+    $settingsButton.FlatAppearance.BorderColor = $colorBorder
+    $settingsButton.FlatAppearance.MouseOverBackColor = $colorButtonHover
+    $settingsButton.FlatAppearance.MouseDownBackColor = $colorButtonDown
+    $settingsButton.Margin = [System.Windows.Forms.Padding]::new(0, 6, 0, 0)
+    $settingsButton.Add_Resize({
+        param($EventSender, $EventArgs)
+        Set-Agent-RoundedRegion -Control $EventSender -Radius 14
+    })
+    Set-Agent-RoundedRegion -Control $settingsButton -Radius 14
+    $settingsButton.Add_Click({
+        Show-Agent-SettingsDialog
+        if ($null -ne $script:inputTextBox -and -not $script:inputTextBox.IsDisposed) {
+            $script:inputTextBox.Focus()
+        }
+    })
+    $rightBarPanel.Controls.Add($settingsButton, 4, 0)
+    $script:settingsButton = $settingsButton
 
     # 对话历史区域
     $chatOuterPanel = [System.Windows.Forms.Panel]::new()
     $chatOuterPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
     $chatOuterPanel.BackColor = $colorBackground
-    $chatOuterPanel.Padding = [System.Windows.Forms.Padding]::new(12, 8, 12, 8)
+    $chatOuterPanel.Padding = [System.Windows.Forms.Padding]::new(14, 10, 14, 10)
     $chatOuterPanel.Margin = [System.Windows.Forms.Padding]::Empty
-    $mainLayout.Controls.Add($chatOuterPanel, 0, 2)
+    $mainLayout.Controls.Add($chatOuterPanel, 0, 1)
 
     $chatCard = [System.Windows.Forms.Panel]::new()
     $chatCard.Dock = [System.Windows.Forms.DockStyle]::Fill
     $chatCard.BackColor = [System.Drawing.Color]::White
-    $chatCard.Padding = [System.Windows.Forms.Padding]::new(14, 12, 8, 12)
+    $chatCard.Padding = [System.Windows.Forms.Padding]::new(18, 14, 12, 16)
+    Initialize-Agent-RoundedCard -Card $chatCard -Radius 18
     $chatOuterPanel.Controls.Add($chatCard)
     $script:chatCard = $chatCard
 
@@ -5912,28 +5814,26 @@ try {
     $queuePanel.ColumnCount = 1
     $queuePanel.RowCount = 0
     $queuePanel.BackColor = $colorBackground
-    $queuePanel.Padding = [System.Windows.Forms.Padding]::new(12, 0, 12, 4)
+    $queuePanel.Padding = [System.Windows.Forms.Padding]::new(14, 0, 14, 4)
     $queuePanel.Margin = [System.Windows.Forms.Padding]::Empty
     $queuePanel.MaximumSize = [System.Drawing.Size]::new(0, 158)
-    $mainLayout.Controls.Add($queuePanel, 0, 3)
+    $mainLayout.Controls.Add($queuePanel, 0, 2)
     $script:queuePanel = $queuePanel
 
     # 输入区域
     $inputPanel = [System.Windows.Forms.Panel]::new()
     $inputPanel.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $inputPanel.BackColor = $colorPanel
-    $inputPanel.Padding = [System.Windows.Forms.Padding]::new(12, 8, 12, 10)
+    $inputPanel.BackColor = $colorBackground
+    $inputPanel.Padding = [System.Windows.Forms.Padding]::new(14, 2, 14, 12)
     $inputPanel.Margin = [System.Windows.Forms.Padding]::Empty
-    $inputPanel.Add_Paint({
-        param($EventSender, $PaintEventArgs)
-        $borderPen = [System.Drawing.Pen]::new($colorBorder, 1)
-        try {
-            $PaintEventArgs.Graphics.DrawLine($borderPen, 0, 0, $EventSender.ClientSize.Width, 0)
-        } finally {
-            $borderPen.Dispose()
-        }
-    })
-    $mainLayout.Controls.Add($inputPanel, 0, 4)
+    $mainLayout.Controls.Add($inputPanel, 0, 3)
+
+    $composerCard = [System.Windows.Forms.Panel]::new()
+    $composerCard.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $composerCard.BackColor = [System.Drawing.Color]::White
+    $composerCard.Padding = [System.Windows.Forms.Padding]::new(14, 8, 10, 4)
+    Initialize-Agent-RoundedCard -Card $composerCard -Radius 18
+    $inputPanel.Controls.Add($composerCard)
 
     $inputLayout = [System.Windows.Forms.TableLayoutPanel]::new()
     $inputLayout.Dock = [System.Windows.Forms.DockStyle]::Fill
@@ -5944,18 +5844,18 @@ try {
     [void]$inputLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
     [void]$inputLayout.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Absolute, 22))
     $inputLayout.Margin = [System.Windows.Forms.Padding]::Empty
-    $inputPanel.Controls.Add($inputLayout)
+    $composerCard.Controls.Add($inputLayout)
 
     $inputTextBox = [System.Windows.Forms.TextBox]::new()
     $inputTextBox.Multiline = $true
     $inputTextBox.AcceptsReturn = $true
     $inputTextBox.ScrollBars = [System.Windows.Forms.ScrollBars]::Vertical
-    $inputTextBox.BorderStyle = [System.Windows.Forms.BorderStyle]::FixedSingle
+    $inputTextBox.BorderStyle = [System.Windows.Forms.BorderStyle]::None
     $inputTextBox.Font = $mainFont
     $inputTextBox.BackColor = [System.Drawing.Color]::White
     $inputTextBox.ForeColor = $colorText
     $inputTextBox.Dock = [System.Windows.Forms.DockStyle]::Fill
-    $inputTextBox.Margin = [System.Windows.Forms.Padding]::new(0, 0, 8, 0)
+    $inputTextBox.Margin = [System.Windows.Forms.Padding]::new(2, 4, 8, 0)
     $inputTextBox.AllowDrop = $true
     $inputTextBox.Add_KeyDown({
         param($EventSender, $KeyEventArgs)
@@ -6041,6 +5941,10 @@ try {
         Send-Agent-Input
     })
     $buttonStack.Controls.Add($sendButton, 0, 0)
+    $sendButton.Add_Resize({
+        param($EventSender, $EventArgs)
+        Set-Agent-RoundedRegion -Control $EventSender -Radius 12
+    })
     $script:sendButton = $sendButton
 
     $stopButton = [System.Windows.Forms.Button]::new()
@@ -6062,7 +5966,23 @@ try {
         }
     })
     $buttonStack.Controls.Add($stopButton, 0, 1)
+    $stopButton.Add_Resize({
+        param($EventSender, $EventArgs)
+        Set-Agent-RoundedRegion -Control $EventSender -Radius 12
+    })
     $script:stopButton = $stopButton
+
+    $hintBar = [System.Windows.Forms.TableLayoutPanel]::new()
+    $hintBar.Dock = [System.Windows.Forms.DockStyle]::Fill
+    $hintBar.ColumnCount = 2
+    $hintBar.RowCount = 1
+    [void]$hintBar.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
+    [void]$hintBar.ColumnStyles.Add([System.Windows.Forms.ColumnStyle]::new([System.Windows.Forms.SizeType]::AutoSize))
+    [void]$hintBar.RowStyles.Add([System.Windows.Forms.RowStyle]::new([System.Windows.Forms.SizeType]::Percent, 100))
+    $hintBar.Margin = [System.Windows.Forms.Padding]::Empty
+    $hintBar.Padding = [System.Windows.Forms.Padding]::new(0, 2, 0, 0)
+    $inputLayout.Controls.Add($hintBar, 0, 1)
+    $inputLayout.SetColumnSpan($hintBar, 2)
 
     $inputHintLabel = [System.Windows.Forms.Label]::new()
     $inputHintLabel.Text = 'Enter 发送（忙碌时加入队列）/ Shift+Enter 换行 / Esc 停止；支持拖入文件或文本'
@@ -6071,45 +5991,55 @@ try {
     $inputHintLabel.Dock = [System.Windows.Forms.DockStyle]::Fill
     $inputHintLabel.TextAlign = [System.Drawing.ContentAlignment]::BottomLeft
     $inputHintLabel.AutoEllipsis = $true
-    $inputHintLabel.Margin = [System.Windows.Forms.Padding]::new(0, 2, 0, 0)
-    $inputLayout.Controls.Add($inputHintLabel, 0, 1)
-    $inputLayout.SetColumnSpan($inputHintLabel, 2)
+    $inputHintLabel.Margin = [System.Windows.Forms.Padding]::Empty
+    $hintBar.Controls.Add($inputHintLabel, 0, 0)
 
-    # 窗口显示时初始化模型来源、欢迎信息和焦点
+    $hintRightPanel = [System.Windows.Forms.FlowLayoutPanel]::new()
+    $hintRightPanel.AutoSize = $true
+    $hintRightPanel.AutoSizeMode = [System.Windows.Forms.AutoSizeMode]::GrowAndShrink
+    $hintRightPanel.WrapContents = $false
+    $hintRightPanel.FlowDirection = [System.Windows.Forms.FlowDirection]::LeftToRight
+    $hintRightPanel.Anchor = [System.Windows.Forms.AnchorStyles]::Right
+    $hintRightPanel.Margin = [System.Windows.Forms.Padding]::Empty
+    $hintRightPanel.Padding = [System.Windows.Forms.Padding]::Empty
+    $hintBar.Controls.Add($hintRightPanel, 1, 0)
+
+    $tokenLabel = [System.Windows.Forms.Label]::new()
+    $tokenLabel.Text = 'Token: 0'
+    $tokenLabel.Font = $smallFont
+    $tokenLabel.ForeColor = $colorMuted
+    $tokenLabel.AutoSize = $true
+    $tokenLabel.Margin = [System.Windows.Forms.Padding]::new(0, 0, 12, 0)
+    $hintRightPanel.Controls.Add($tokenLabel)
+    $script:tokenLabel = $tokenLabel
+
+    $statusLabel = [System.Windows.Forms.Label]::new()
+    $statusLabel.Text = '就绪'
+    $statusLabel.Font = $smallFont
+    $statusLabel.ForeColor = $colorMuted
+    $statusLabel.AutoSize = $true
+    $statusLabel.Margin = [System.Windows.Forms.Padding]::Empty
+    $hintRightPanel.Controls.Add($statusLabel)
+    $script:statusLabel = $statusLabel
+
+    # 窗口显示时加载配置中的模型列表、创建初始会话并聚焦输入框
     $mainForm.Add_Shown({
         param($EventSender, $EventArgs)
         try {
             $script:selectedModel = [string]$script:agentConfig['model']
-            $startupNotice = ''
-            $needManualModelLoad = $false
-            if ([string]$script:agentConfig['modelSource'] -eq 'auto') {
-                $autoResult = Load-Agent-ModelFromModelsJson
-                if (-not $autoResult['ok']) {
-                    $startupNotice = "自动识别 models.json 失败（$($autoResult['path'])）：$($autoResult['error'])。已回退到手动接口配置。"
-                    Copy-AgentManualConfigToActive
-                    $needManualModelLoad = $true
-                }
-            } else {
-                Copy-AgentManualConfigToActive
-                $needManualModelLoad = $true
-            }
             if ($script:sessionOrder.Count -eq 0) {
                 New-Agent-Session -Select | Out-Null
             }
-            if (-not [string]::IsNullOrEmpty($startupNotice)) {
+            $autoResult = Load-Agent-ModelFromModelsJson
+            if (-not $autoResult['ok']) {
                 $activeSession = Get-Agent-Session
                 if ($null -ne $activeSession) {
-                    Add-Agent-ChatBlock -Session $activeSession -Title '提示' -Body $startupNotice -TitleColor $colorNotice -BodyColor $colorNotice
+                    Add-Agent-ChatBlock -Session $activeSession -Title '提示' -Body ("读取 models.json 失败（$($autoResult['path'])）：$($autoResult['error'])") -TitleColor $colorNotice -BodyColor $colorNotice
                 }
             }
-            Update-Agent-HeaderInfo
             $script:uiTimer.Start()
-            if ($needManualModelLoad) {
-                Start-Agent-ModelLoad
-            } else {
-                $activeSession = Get-Agent-Session
-                if ($null -ne $activeSession) { Update-Agent-IdleStatus -Session $activeSession }
-            }
+            $activeSession = Get-Agent-Session
+            if ($null -ne $activeSession) { Update-Agent-IdleStatus -Session $activeSession }
             if ($null -ne $script:inputTextBox -and -not $script:inputTextBox.IsDisposed) {
                 $script:inputTextBox.Focus()
             }
@@ -6155,7 +6085,7 @@ try {
         }
     })
 
-    # 界面定时器：处理后台事件、子 Agent 通知和模型加载
+    # 界面定时器：处理后台事件和子 Agent 通知
     $script:uiTimer = [System.Windows.Forms.Timer]::new()
     $script:uiTimer.Interval = 150
     $script:uiTimer.Add_Tick({
@@ -6190,25 +6120,6 @@ try {
     # 结束后清理资源
     $forceExitProcess = $false
     try { if ($null -ne $script:uiTimer) { $script:uiTimer.Stop(); $script:uiTimer.Dispose() } } catch { }
-
-    # 清理模型列表加载线程
-    if ($null -ne $script:modelLoadRuntime) {
-        $modelRuntime = $script:modelLoadRuntime
-        $modelCompleted = $false
-        try {
-            $modelCompleted = ($null -ne $modelRuntime['asyncResult'] -and $modelRuntime['asyncResult'].IsCompleted)
-        } catch { $modelCompleted = $true }
-        if ($modelCompleted) {
-            try { [void]$modelRuntime['powerShell'].EndInvoke($modelRuntime['asyncResult']) } catch { }
-            try { $modelRuntime['powerShell'].Dispose() } catch { }
-            try { $modelRuntime['runspace'].Close() } catch { }
-            try { $modelRuntime['runspace'].Dispose() } catch { }
-        } else {
-            try { [void]$modelRuntime['powerShell'].BeginStop($null, $null) } catch { }
-            $forceExitProcess = $true
-        }
-        $script:modelLoadRuntime = $null
-    }
 
     # 清理各会话的后台轮次
     if ($null -ne $script:sessions) {
