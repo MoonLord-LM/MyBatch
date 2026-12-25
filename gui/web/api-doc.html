@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MyLLMAgent API 文档</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { color: #1f2328; line-height: 1.7; background: #fafafa; font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; }
+    a { color: #0969da; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code { padding: 2px 6px; border-radius: 5px; background: #eef1f5; color: #1f2328; font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; }
+    pre { margin: 0; padding: 13px 15px; overflow: auto; font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.6; color: #24292f; }
+    pre code { padding: 0; background: transparent; font-size: inherit; }
+
+    .topbar { position: sticky; top: 0; z-index: 20; background: rgba(255, 255, 255, .92); border-bottom: 1px solid #e6e9ef; backdrop-filter: blur(8px); }
+    .topbar-inner { max-width: 1160px; margin: 0 auto; padding: 10px 20px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 650; color: #1f2328; }
+    .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: linear-gradient(135deg, #8a63d2, #4f8cff); box-shadow: 0 0 0 3px #efe9ff; }
+    .brand-sub { font-size: 13px; font-weight: 400; color: #8c959f; padding-left: 10px; border-left: 1px solid #e1e5ea; }
+    .back-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 10px; border: 1px solid #e1e5ea; background: #fff; color: #4b5563; font-size: 13px; white-space: nowrap; }
+    .back-link:hover { color: #1f2328; background: #f3f4f6; text-decoration: none; }
+
+    .layout { max-width: 1160px; margin: 0 auto; padding: 22px 20px 56px; display: grid; grid-template-columns: 196px minmax(0, 1fr); gap: 28px; align-items: start; }
+    .sidebar { position: sticky; top: 66px; }
+    .sidebar nav { display: flex; flex-direction: column; gap: 2px; padding: 10px; background: #fff; border: 1px solid #e6e9ef; border-radius: 14px; }
+    .sidebar a { display: block; padding: 6px 10px; border-radius: 8px; color: #59636e; font-size: 13px; line-height: 1.5; }
+    .sidebar a:hover { background: #f5f6f8; color: #1f2328; text-decoration: none; }
+    .sidebar a.sub { padding-left: 22px; font-size: 12.5px; color: #7a828d; }
+    .sidebar a.active { background: #f3efff; color: #5b3fa6; font-weight: 600; }
+    .sidebar-title { padding: 4px 10px 6px; font-size: 12px; color: #8c959f; letter-spacing: .04em; }
+
+    .content { min-width: 0; }
+    .doc-hero { margin-bottom: 18px; }
+    .doc-hero h1 { font-size: 24px; line-height: 1.35; margin-bottom: 6px; }
+    .doc-hero p { color: #59636e; font-size: 14px; max-width: 760px; }
+
+    section.card { margin-bottom: 18px; padding: 18px 20px 20px; background: #fff; border: 1px solid #e6e9ef; border-radius: 16px; scroll-margin-top: 72px; }
+    section.card h2 { font-size: 17px; line-height: 1.4; margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #f0f1f4; }
+    section.card h3 { font-size: 14.5px; margin: 16px 0 6px; color: #1f2328; scroll-margin-top: 72px; }
+    section.card p { margin: 6px 0; color: #3d444d; font-size: 13.5px; }
+    section.card ul, section.card ol { margin: 6px 0 8px 20px; color: #3d444d; font-size: 13.5px; }
+    section.card li { margin: 3px 0; }
+    .muted { color: #7a828d; font-size: 12.5px; }
+
+    .grid-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 12px 0 4px; }
+    .meta-card { padding: 10px 12px; background: #fafbfc; border: 1px solid #e8ebf0; border-radius: 10px; }
+    .meta-card .k { display: block; font-size: 11.5px; color: #8c959f; margin-bottom: 3px; }
+    .meta-card .v { display: block; font-size: 13px; color: #1f2328; font-weight: 600; word-break: break-all; }
+
+    .callout { margin: 10px 0; padding: 10px 13px; border-radius: 10px; font-size: 13px; line-height: 1.65; }
+    .callout.info { background: #f0f7ff; border: 1px solid #cfe3ff; color: #1f4f8f; }
+    .callout.warn { background: #fff8e6; border: 1px solid #f3e0b0; color: #7a5a12; }
+    .callout.tip { background: #f5f0ff; border: 1px solid #e4d9ff; color: #5b3fa6; }
+
+    .table-wrap { margin: 8px 0 12px; overflow-x: auto; border: 1px solid #e6e9ef; border-radius: 10px; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 11px; text-align: left; vertical-align: top; border-bottom: 1px solid #eef0f3; }
+    th { background: #f7f8fa; color: #3d444d; font-weight: 600; white-space: nowrap; }
+    tr:last-child td { border-bottom: 0; }
+    td code, th code { white-space: nowrap; }
+
+    .code-wrap { position: relative; margin: 8px 0 12px; background: #f6f8fa; border: 1px solid #e1e5ea; border-radius: 10px; }
+    .code-wrap[data-lang]::before { content: attr(data-lang); position: absolute; top: 7px; right: 66px; font-size: 11px; color: #8c959f; }
+    .copy-btn { position: absolute; top: 6px; right: 8px; padding: 3px 9px; border: 1px solid #d8dee4; border-radius: 7px; background: #fff; color: #59636e; font-size: 11.5px; line-height: 17px; cursor: pointer; opacity: .85; }
+    .copy-btn:hover { background: #f3f4f6; color: #1f2328; opacity: 1; }
+    .method { display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: .02em; vertical-align: 1px; }
+    .method.get { background: #e7f6ed; color: #1a7f37; }
+    .method.post { background: #eef0ff; color: #4b4bd6; }
+    .endpoint { font-family: ui-monospace, Consolas, monospace; font-size: 14px; }
+    .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; background: #f0f2f5; color: #59636e; font-size: 11.5px; margin-left: 6px; vertical-align: 1px; }
+    .tag.required { background: #ffecec; color: #b42318; }
+    .tag.optional { background: #eef2f6; color: #59636e; }
+
+    .tool { margin: 10px 0 14px; padding: 12px 14px; background: #fafbfc; border: 1px solid #e8ebf0; border-radius: 12px; }
+    .tool h3 { margin: 0 0 4px; font-family: ui-monospace, Consolas, monospace; font-size: 14px; color: #4b4bd6; }
+    .tool p { margin: 4px 0; font-size: 13px; }
+    .tool table { background: #fff; }
+    .tool .table-wrap { margin: 6px 0 8px; background: #fff; }
+
+    footer { margin-top: 8px; padding: 14px 4px 0; border-top: 1px solid #e6e9ef; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: #8c959f; font-size: 12.5px; }
+
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; gap: 14px; padding-top: 14px; }
+      .sidebar { position: static; }
+      .sidebar nav { flex-direction: row; flex-wrap: wrap; gap: 4px; padding: 8px; }
+      .sidebar a.sub { padding-left: 10px; }
+      .sidebar-title { display: none; }
+      .grid-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    @media (max-width: 600px) {
+      .topbar-inner { padding: 8px 12px; }
+      .brand-sub { display: none; }
+      .layout { padding: 12px 10px 40px; }
+      section.card { padding: 14px 14px 16px; border-radius: 14px; }
+      .grid-cards { grid-template-columns: 1fr 1fr; }
+    }
+  </style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>MyLLMAgent</span>
+      <span class="brand-sub">本地 API 文档</span>
+    </div>
+    <a class="back-link" href="../">← 返回对话</a>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <nav id="toc" aria-label="文档目录">
+      <div class="sidebar-title">目录</div>
+      <a href="#overview">概览</a>
+      <a href="#config">配置与模型</a>
+      <a href="#routes">路由一览</a>
+      <a href="#models">GET /api/v1/models</a>
+      <a class="sub" href="#model-info">GET /api/v1/models/{id}</a>
+      <a href="#chat">POST /api/v1/chat/completions</a>
+      <a class="sub" href="#sse">SSE 事件格式</a>
+      <a class="sub" href="#nonstream">非流式 JSON 响应</a>
+      <a class="sub" href="#errors">错误语义与切换</a>
+      <a class="sub" href="#example">完整 SSE 示例</a>
+      <a href="#ask">POST /api/v1/ask_user/answer</a>
+      <a href="#logs">日志接口</a>
+      <a href="#flow">ask_user 交互时序</a>
+      <a href="#tools">工具参考</a>
+      <a href="#limits">限制与差异</a>
+      <a href="#client">调用示例</a>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="doc-hero">
+      <h1>MyLLMAgent 本地 API 文档</h1>
+      <p>本服务由 <code>gui\MyLLMAgent.ps1</code> 启动，桌面窗口通过 WebView2 加载 llm-agent 对话页面（<code>/</code>），页面通过 <code>/api/v1/*</code> 与本地服务通信。接口与 OpenAI Chat Completions 兼容，并在 SSE 中扩展了工具调用、向用户提问与错误事件。</p>
+    </div>
+
+    <!-- 概览 -->
+    <section class="card" id="overview">
+      <h2>概览</h2>
+      <div class="grid-cards">
+        <div class="meta-card"><span class="k">监听地址</span><span class="v">127.0.0.1:随机端口</span></div>
+        <div class="meta-card"><span class="k">协议</span><span class="v">HTTP/1.1 + SSE</span></div>
+        <div class="meta-card"><span class="k">数据格式</span><span class="v">JSON / text/event-stream</span></div>
+        <div class="meta-card"><span class="k">鉴权</span><span class="v">无（仅本机页面）</span></div>
+      </div>
+      <p>服务启动时在 <code>127.0.0.1</code> 上选择一个空闲端口并打开窗口内嵌页面，所有静态资源与接口都由同一个本地 <code>HttpListener</code> 提供，每个请求使用独立的 PowerShell Runspace 并发处理（SSE 长连接不会阻塞其他请求）。</p>
+      <ol>
+        <li>页面加载后请求 <code>GET /api/v1/models</code> 获取模型列表并选中默认模型。</li>
+        <li>发送消息时请求 <code>POST /api/v1/chat/completions</code>，服务端读取 <code>models.json</code> 选择上游模型并进入「模型请求 ↔ 工具执行」多轮循环。</li>
+        <li>服务端把推理/正文增量、工具调用、向用户提问与错误转换为 SSE 事件实时推送给页面；模型报错时由页面按列表顺序自动切换下一个模型重试。</li>
+        <li>模型调用 <code>ask_user</code> 时页面显示提问卡片，用户提交后通过 <code>POST /api/v1/ask_user/answer</code> 唤醒本轮对话继续执行。</li>
+      </ol>
+    </section>
+
+    <!-- 配置与模型 -->
+    <section class="card" id="config">
+      <h2>配置与模型</h2>
+      <p>模型配置直接复用 CodeBuddy 配置文件 <code>%USERPROFILE%\.codebuddy\models.json</code>，程序不会写入该文件。优先顺序：命令行参数 <code>-ModelsJson</code> &gt; 环境变量 <code>MYLLM_AGENT_MODELS_JSON</code> &gt; 默认路径。</p>
+      <div class="code-wrap" data-lang="json"><pre><code>{
+  "agent": {
+    "workingDirectory": "C:\\Users\\you\\projects\\demo",
+    "model": "qwen3-30b"
+  },
+  "models": [
+    {
+      "id": "qwen3-30b",
+      "name": "Qwen3 30B",
+      "url": "http://127.0.0.1:1234/v1",
+      "apiKey": "lm-studio",
+      "desc": "本地 LM Studio 模型"
+    },
+    {
+      "id": "qwen3-30b",
+      "name": "Qwen3 30B",
+      "url": "http://127.0.0.1:1235/v1",
+      "apiKey": "lm-studio",
+      "desc": "同 id 的第二条配置，调用时随机选择"
+    }
+  ]
+}</code></pre></div>
+      <h3>models[] 模型字段</h3>
+      <div class="table-wrap"><table>
+        <tr><th>字段</th><th>必填</th><th>说明</th></tr>
+        <tr><td><code>id</code></td><td><span class="tag required">必填</span></td><td>模型 id，页面下拉框的值与请求体中的 <code>model</code>。同一 <code>id</code> 的多条配置在调用时随机选择一条（与 llm-agent / llm-proxy 的负载均衡逻辑一致）。</td></tr>
+        <tr><td><code>url</code></td><td><span class="tag required">必填</span></td><td>上游 OpenAI 兼容接口地址。会自动规范化：去掉末尾斜杠以及 <code>/chat/completions</code>、<code>/models</code> 后缀；若路径中没有 <code>/v1</code> 这类版本段则自动补 <code>/v1</code>。</td></tr>
+        <tr><td><code>apiKey</code></td><td><span class="tag optional">可选</span></td><td>上游接口密钥，作为 <code>Authorization: Bearer &lt;apiKey&gt;</code> 发送；本地无鉴权服务可留空字符串。</td></tr>
+        <tr><td><code>name</code> / <code>vendor</code></td><td><span class="tag optional">可选</span></td><td>显示名称（优先 <code>name</code>，否则取 <code>vendor</code>），作为 <code>/api/v1/models</code> 中的 <code>owned_by</code>，页面显示为 <code>id（name）</code>。</td></tr>
+        <tr><td><code>desc</code></td><td><span class="tag optional">可选</span></td><td>模型说明（配置保留字段，不参与请求）。</td></tr>
+      </table></div>
+      <h3>agent 字段</h3>
+      <div class="table-wrap"><table>
+        <tr><th>字段</th><th>说明</th></tr>
+        <tr><td><code>agent.workingDirectory</code></td><td>默认工作目录，工具的相对路径与 <code>run_file</code> 子进程工作目录都基于它；相对路径基于脚本所在目录展开，目录不存在时回退到脚本目录。</td></tr>
+        <tr><td><code>agent.model</code></td><td>默认模型 id；<code>/api/v1/models</code> 会把匹配该 id 的模型排在最前，页面加载后默认选中第一项。</td></tr>
+      </table></div>
+      <p class="muted">兼容旧版：仍会读取 <code>%APPDATA%\MyLLMAgent\settings.json</code> 中保存的 <code>workingDirectory</code> 作为默认工作目录（只读）。</p>
+      <h3>环境变量与命令行参数</h3>
+      <div class="table-wrap"><table>
+        <tr><th>方式</th><th>说明</th></tr>
+        <tr><td><code>MYLLM_AGENT_MODELS_JSON</code> / <code>-ModelsJson</code></td><td>覆盖 <code>models.json</code> 路径。</td></tr>
+        <tr><td><code>MYLLM_AGENT_WORKING_DIRECTORY</code> / <code>-WorkingDirectory</code></td><td>覆盖默认工作目录。</td></tr>
+        <tr><td><code>MYLLM_AGENT_MODEL</code> / <code>-Model</code></td><td>覆盖默认模型 id。</td></tr>
+      </table></div>
+      <p>工作目录与默认模型只在启动时读取，修改后需重启程序；<code>models.json</code> 每次 <code>/api/v1/models</code> 与 <code>/api/v1/chat/completions</code> 请求都会重新读取，因此修改模型后点击页面「刷新模型」即可生效。</p>
+      <p>对话调用日志保存在内存中（字段与 llm-agent / llm-proxy 一致：<code>timestamp</code>、<code>request</code>、<code>code</code>、<code>response</code>，最多保留最近 100 条，重启后清空），可通过 <code>GET /api/v1/log/view</code> 查看、<code>GET /api/v1/log/clear</code> 清空。</p>
+    </section>
+
+    <!-- 路由一览 -->
+    <section class="card" id="routes">
+      <h2>路由一览</h2>
+      <div class="table-wrap"><table>
+        <tr><th>方法</th><th>路径</th><th>说明</th></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/</code>、<code>/index.html</code></td><td>对话页面（<code>web\index.html</code>）。</td></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/vendor/*</code></td><td>本地化的第三方库：markdown-it、DOMPurify、highlight.js 及高亮样式。</td></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/api/index.html</code>、<code>/api/</code></td><td>本文档页面。</td></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/api/v1</code>、<code>/api/v1/models</code></td><td>获取可用模型列表。</td></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/api/v1/models/{id}</code></td><td>查看模型信息（<code>name</code> / <code>vendor</code> / <code>desc</code>）。</td></tr>
+        <tr><td><span class="method post">POST</span></td><td><code>/api/v1/chat/completions</code></td><td>发起一轮 Agent 对话：<code>stream: true</code> 返回 SSE 流，否则返回 JSON。</td></tr>
+        <tr><td><span class="method post">POST</span></td><td><code>/api/v1/ask_user/answer</code></td><td>提交 <code>ask_user</code> 提问卡片的回答。</td></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/api/v1/log/view</code></td><td>查看内存中的调用日志记录（JSON 数组）。</td></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/api/v1/log/clear</code></td><td>清空内存日志，返回文本 <code>clear ok</code>。</td></tr>
+      </table></div>
+      <p class="muted">未匹配的路径返回 404 <code>{"error":{"message":"not found",...}}</code>；不支持的方法返回 405 <code>method not allowed</code>，并在响应头附带 <code>Allow: GET, POST</code>。</p>
+    </section>
+
+    <!-- models -->
+    <section class="card" id="models">
+      <h2><span class="method get">GET</span><span class="endpoint">/api/v1/models</span></h2>
+      <p>读取 <code>models.json</code> 并返回去重后的模型列表：同一 <code>id</code> 只返回一项（<code>owned_by</code> 取该 id 第一条配置的 <code>name</code> / <code>vendor</code>）；若配置了 <code>agent.model</code> 且存在匹配项，该项排在最前，其余按文件顺序排列。</p>
+      <div class="code-wrap" data-lang="json"><pre><code>{
+  "object": "list",
+  "data": [
+    { "id": "qwen3-30b", "object": "model", "created": 0, "owned_by": "Qwen3 30B" },
+    { "id": "qwen3-vl", "object": "model", "created": 0, "owned_by": "Qwen3 VL" }
+  ]
+}</code></pre></div>
+      <p>当配置文件不存在、内容为空、解析失败或没有任何包含有效地址的模型时，返回 <span class="tag">500</span> 与具体原因，例如 <code>{"error":{"message":"文件不存在","type":"文件不存在","code":"文件不存在","param":"文件不存在"}}</code>；对话页面会显示「模型加载失败，请刷新模型重试。」。</p>
+    </section>
+
+    <!-- model info -->
+    <section class="card" id="model-info">
+      <h2><span class="method get">GET</span><span class="endpoint">/api/v1/models/{id}</span></h2>
+      <p>查看单个模型的信息：同一 <code>id</code> 存在多条配置时随机取一条（与 llm-agent / llm-proxy 的 <code>get_model_info</code> 一致）。<code>GET /api/v1</code> 与 <code>GET /api/v1/models</code> 等价，均返回模型列表。</p>
+      <div class="code-wrap" data-lang="json"><pre><code>{
+  "id": "qwen3-30b",
+  "object": "model",
+  "created": 0,
+  "owned_by": "Qwen3 30B",
+  "name": "Qwen3 30B",
+  "vendor": "Alibaba",
+  "desc": "本地 LM Studio 模型"
+}</code></pre></div>
+      <p>模型不存在时返回 <span class="tag">404</span> <code>model not found</code>；<code>models.json</code> 不可用时返回 <span class="tag">500</span> 配置错误原因。</p>
+    </section>
+
+    <!-- chat -->
+    <section class="card" id="chat">
+      <h2><span class="method post">POST</span><span class="endpoint">/api/v1/chat/completions</span></h2>
+      <p>发起一轮 Agent 对话。服务端会完成「模型请求 ↔ 工具执行」的多轮循环，直到模型返回最终回复；页面只需发送对话历史。与 llm-agent 一致：<code>stream</code> 严格等于 <code>true</code> 时以 SSE 流式返回，否则返回普通的 <code>chat.completion</code> JSON（附带 <code>agent_trace</code>）。</p>
+      <h3>请求体</h3>
+      <div class="table-wrap"><table>
+        <tr><th>字段</th><th>必填</th><th>说明</th></tr>
+        <tr><td><code>model</code></td><td><span class="tag required">必填</span></td><td>模型 id，对应 <code>models.json</code> 中的 <code>models[].id</code>；同 id 多条配置时随机选择一条。</td></tr>
+        <tr><td><code>messages</code></td><td><span class="tag required">必填</span></td><td>消息数组，不能为空。每项包含 <code>role</code> 与 <code>content</code>；<code>content</code> 可以是字符串，也可以是 <code>[{ "type": "text", "text": "..." }]</code> 分段数组（按 <code>text</code> 拼接）。工具调用消息由服务端在单次请求内自行维护，页面无需回传。</td></tr>
+        <tr><td><code>stream</code></td><td><span class="tag optional">可选</span></td><td><code>true</code> 时以 SSE 流式返回（对话页面固定传 <code>true</code>）；省略、<code>false</code> 或其他值返回普通 <code>chat.completion</code> JSON（此时 <code>ask_user</code> 不可用，与 llm-agent 的非流式请求一致）。</td></tr>
+        <tr><td>其他字段</td><td><span class="tag optional">可选</span></td><td>会被忽略；上游请求由服务端按当前模型配置重新组装。</td></tr>
+      </table></div>
+      <div class="code-wrap" data-lang="json"><pre><code>{
+  "model": "qwen3-30b",
+  "messages": [
+    { "role": "user", "content": "请读取 hello.txt 并总结" }
+  ],
+  "stream": true
+}</code></pre></div>
+
+      <h3>服务端处理流程</h3>
+      <ol>
+        <li>根据 <code>model</code> 在 <code>models.json</code> 中找到配置池并随机取一条作为上游配置（<code>baseUrl</code>、<code>apiKey</code>、<code>model</code>）。</li>
+        <li>在消息前追加内置系统提示词（角色、工作目录、5 个工具的使用说明），附带工具定义（<code>tools</code> + <code>tool_choice: "auto"</code>）后请求上游 <code>{baseUrl}/chat/completions</code>，<code>stream: true</code>。</li>
+        <li>边读取上游流边转发推理与正文增量；若某轮响应包含 <code>tool_calls</code>，则执行对应工具并把结果作为 <code>role: "tool"</code> 消息追加到上下文，进入下一轮模型请求。</li>
+        <li>直到某一轮没有工具调用且有正文输出时结束：流式模式发送结束帧（携带 <code>agent_trace</code>）、可选的 usage 帧与 <code>data: [DONE]</code>；非流式模式返回 <code>chat.completion</code> JSON。</li>
+      </ol>
+      <div class="callout info">如果上游模型直接返回普通 JSON（未按 SSE 返回），服务端会把其中的推理内容与最终正文补发为 SSE 增量，页面体验保持一致。</div>
+
+      <h3 id="sse">SSE 响应格式</h3>
+      <p>成功建立 SSE 后响应头为 <code>Content-Type: text/event-stream; charset=utf-8</code>、<code>Cache-Control: no-store</code>、<code>Transfer-Encoding: chunked</code>。每个事件为一行 <code>data: &lt;JSON&gt;</code> 加一个空行，流以 <code>data: [DONE]</code> 结束。</p>
+      <div class="table-wrap"><table>
+        <tr><th>事件</th><th>关键字段</th><th>说明</th></tr>
+        <tr>
+          <td>推理增量 chunk</td>
+          <td><code>choices[0].delta.reasoning_content</code></td>
+          <td>与 OpenAI chunk 同结构：<code>id</code>、<code>object: "chat.completion.chunk"</code>、<code>created</code>、<code>model</code>、<code>choices</code>；首个推理/正文增量同时携带 <code>delta.role: "assistant"</code>（与 llm-agent 一致）。页面按轮次折叠显示为「推理过程（x 秒）」。</td>
+        </tr>
+        <tr>
+          <td>正文增量 chunk</td>
+          <td><code>choices[0].delta.content</code></td>
+          <td>正文流式增量；如果本轮只有推理或工具调用而没有正文，则不会产生 <code>content</code> 事件。上游直接返回普通 JSON 时，服务端会把推理与最终正文补发为 SSE 增量（首帧携带 <code>role</code>）。</td>
+        </tr>
+        <tr>
+          <td><code>agent_tool</code>（开始）</td>
+          <td><code>type</code>、<code>index</code>、<code>round</code>、<code>name</code>、<code>arguments</code></td>
+          <td>工具开始执行，没有 <code>result</code> 字段，页面显示「执行中…」。</td>
+        </tr>
+        <tr>
+          <td><code>agent_tool</code>（结束）</td>
+          <td>同上 + <code>result</code></td>
+          <td>工具执行完成，<code>result</code> 为工具返回对象（含 <code>ok</code>：成功 / 失败）。<code>index</code> 是整个轮次内工具调用的递增序号（从 0 开始），<code>round</code> 是工具调用轮次（从 1 开始），每轮的工具调用在页面上独立成组。</td>
+        </tr>
+        <tr>
+          <td><code>agent_ask_user</code></td>
+          <td><code>id</code>、<code>question</code>、<code>options</code>、<code>expires_at</code>、<code>timeout_seconds</code></td>
+          <td>模型调用 <code>ask_user</code> 工具，等待页面提交回答；<code>id</code> 为 64 位小写十六进制（与 llm-agent 一致），<code>expires_at</code> 为 Unix 秒，<code>timeout_seconds</code> 固定 300。</td>
+        </tr>
+        <tr>
+          <td><code>agent_error</code></td>
+          <td><code>status</code>、<code>body</code></td>
+          <td>仅在已经开始输出 SSE 后上游出错时发送：<code>{"type":"agent_error","status":500,"body":"..."}</code>，随后输出 <code>data: [DONE]</code>。页面展示错误并按顺序自动切换下一个模型。</td>
+        </tr>
+        <tr>
+          <td>结束帧</td>
+          <td><code>choices[0].delta: {}</code>、<code>finish_reason: "stop"</code>、<code>agent_trace</code></td>
+          <td>正常结束；<code>agent_trace</code> 为本轮全部工具调用记录，每项 <code>{ round, name, arguments, result }</code>（与 <code>agent_tool</code> 中的对象结构一致）；<code>model</code> 为上游实际返回的模型名。</td>
+        </tr>
+        <tr>
+          <td>usage 帧</td>
+          <td><code>choices: []</code>、<code>usage</code></td>
+          <td>可选：上游返回了 <code>usage</code> 时在结束帧之后发送一次，字段为 <code>prompt_tokens</code>、<code>completion_tokens</code>、<code>total_tokens</code>。</td>
+        </tr>
+      </table></div>
+      <div class="code-wrap" data-lang="json"><pre><code>{ "type": "agent_tool", "index": 0, "round": 1, "name": "read_file", "arguments": { "path": "hello.txt" } }
+
+{ "type": "agent_tool", "index": 0, "round": 1, "name": "read_file", "arguments": { "path": "hello.txt" }, "result": { "ok": true, "path": "C:\\demo\\hello.txt", "size_bytes": 11, "encoding": "utf-8", "total_lines": 1, "content": "hello world" } }
+
+{ "type": "agent_ask_user", "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d", "question": "请选择处理方式", "options": ["A", "B"], "expires_at": 1735000300, "timeout_seconds": 300 }</code></pre></div>
+      <p class="muted">说明：<code>arguments</code> 与 <code>result</code> 通常为 JSON 对象/数组；如果模型给出的工具参数不是合法 JSON，<code>arguments</code> 会原样以字符串返回，并在随后的 <code>result</code> 中给出 <code>{ "ok": false, "error": "工具参数 JSON 解析失败: ..." }</code>，不会中断本轮对话。</p>
+
+      <h3 id="nonstream">非流式 JSON 响应</h3>
+      <p><code>stream</code> 不为 <code>true</code> 时返回普通 <code>chat.completion</code> JSON，结构与 OpenAI 一致，并附带本轮全部工具调用记录 <code>agent_trace</code>。非流式请求不会产生增量事件，<code>ask_user</code> 会返回「当前非流式请求，不支持向用户提问，请自行决定并说明」；最终回答为空时按空正文正常返回。</p>
+      <div class="code-wrap" data-lang="json"><pre><code>{
+  "id": "chatcmpl-3f2a...",
+  "object": "chat.completion",
+  "created": 1735000000,
+  "model": "qwen3-30b",
+  "choices": [{
+    "index": 0,
+    "message": { "role": "assistant", "content": "最终答案：hello world", "reasoning_content": "..." },
+    "finish_reason": "stop"
+  }],
+  "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 },
+  "agent_trace": [{ "round": 1, "name": "read_file", "arguments": { "path": "hello.txt" }, "result": { "ok": true } }]
+}</code></pre></div>
+
+      <h3 id="errors">错误语义与模型自动切换</h3>
+      <div class="table-wrap"><table>
+        <tr><th>场景</th><th>响应</th></tr>
+        <tr><td>请求体不是合法 JSON</td><td><span class="tag">400</span> <code>request invalid</code></td></tr>
+        <tr><td><code>messages</code> 缺失、为空或没有有效消息</td><td><span class="tag">400</span> <code>messages invalid</code></td></tr>
+        <tr><td><code>model</code> 缺失或为空白</td><td><span class="tag">400</span> <code>model required</code></td></tr>
+        <tr><td><code>models.json</code> 不可用（不存在 / 解析失败 / 无有效模型）</td><td><span class="tag">500</span> 配置错误原因（<code>error.message</code>）</td></tr>
+        <tr><td>请求的模型 id 不在配置中</td><td><span class="tag">404</span> <code>model not found</code></td></tr>
+        <tr><td>SSE 尚未输出任何事件（或非流式请求）时上游失败（HTTP 4xx/5xx、网络错误等）</td><td>直接返回对应 HTTP 状态码：上游返回了 JSON 错误体时原样透传；否则返回 <code>{"error":{"message":"模型请求失败: ...", ...}}</code>。页面据此展示「&lt;模型返回错误码: N&gt;」并切换下一个模型。</td></tr>
+        <tr><td>SSE 已开始输出（推理 / 正文 / 工具事件已发出）后上游失败</td><td>发送 <code>agent_error</code> 事件（<code>status</code> 为上游状态码，无法判定时为 502）与 <code>[DONE]</code>；页面保留已输出内容、折叠过程块并切换下一个模型。</td></tr>
+        <tr><td>最终未生成正文且无工具调用</td><td>仍按正常流返回空正文与结束帧，页面提示「&lt;模型未生成正文&gt;」，不会触发模型切换。</td></tr>
+      </table></div>
+      <p><strong>模型自动切换</strong>由页面完成（与 llm-agent 页面一致）：从当前选中模型开始，按 <code>/api/v1/models</code> 返回顺序环形依次尝试；每次失败后插入两条消息——错误气泡「&lt;模型返回错误码: N&gt;」与可展开的原始错误响应，以及提示气泡「<code>旧模型 返回 N，切换 新模型</code>」；最终成功时把模型下拉框同步为实际使用的模型。全部模型都失败时展示最后一次错误。</p>
+
+      <h3 id="example">完整 SSE 示例</h3>
+      <p>下面是一次包含 <code>read_file</code> 工具调用、共两轮模型请求的完整事件序列（省略部分字段值）：</p>
+      <div class="code-wrap" data-lang="sse"><pre><code>data: {"id":"chatcmpl-3f2a...","object":"chat.completion.chunk","created":1735000000,"model":"qwen3-30b","choices":[{"index":0,"delta":{"reasoning_content":"需要先读取文件"},"finish_reason":null}]}
+
+data: {"type":"agent_tool","index":0,"round":1,"name":"read_file","arguments":{"path":"hello.txt"}}
+
+data: {"type":"agent_tool","index":0,"round":1,"name":"read_file","arguments":{"path":"hello.txt"},"result":{"ok":true,"path":"C:\\demo\\hello.txt","size_bytes":11,"encoding":"utf-8","total_lines":1,"content":"hello world"}}
+
+data: {"id":"chatcmpl-3f2a...","object":"chat.completion.chunk","created":1735000000,"model":"qwen3-30b","choices":[{"index":0,"delta":{"reasoning_content":"已经读取到文件内容"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-3f2a...","object":"chat.completion.chunk","created":1735000000,"model":"qwen3-30b","choices":[{"index":0,"delta":{"content":"\n\n最终答案：hello world\n"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-3f2a...","object":"chat.completion.chunk","created":1735000000,"model":"qwen3-30b","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"agent_trace":[{"round":1,"name":"read_file","arguments":{"path":"hello.txt"},"result":{"ok":true,"path":"C:\\demo\\hello.txt","size_bytes":11,"encoding":"utf-8","total_lines":1,"content":"hello world"}}]}
+
+data: [DONE]</code></pre></div>
+      <p class="muted">注：服务端只把工具调用整理成 <code>agent_tool</code> 事件发给页面，上游原始 chunk 中的 <code>tool_calls</code> 增量不会直接转发给页面；页面本身不维护工具调用消息。</p>
+    </section>
+
+    <!-- ask_user answer -->
+    <section class="card" id="ask">
+      <h2><span class="method post">POST</span><span class="endpoint">/api/v1/ask_user/answer</span></h2>
+      <p>提交页面提问卡片（<code>agent_ask_user</code>）的回答。提交成功后，正在等待的 <code>ask_user</code> 工具会返回 <code>{ "ok": true, "answer": "..." }</code> 并继续当前轮次的模型请求。提问 id 为 64 位小写十六进制（与 llm-agent 一致）。</p>
+      <div class="table-wrap"><table>
+        <tr><th>字段</th><th>必填</th><th>说明</th></tr>
+        <tr><td><code>id</code></td><td><span class="tag required">必填</span></td><td>提问 id，必须匹配 <code>^[a-f0-9]{64}$</code>（即 <code>agent_ask_user.id</code>）。</td></tr>
+        <tr><td><code>answer</code></td><td><span class="tag required">必填</span></td><td>回答文本，去除首尾空白后不能为空。</td></tr>
+      </table></div>
+      <div class="code-wrap" data-lang="json"><pre><code>// 请求
+{ "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d", "answer": "A" }
+
+// 成功响应（200）
+{ "ok": true, "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d" }</code></pre></div>
+      <div class="table-wrap"><table>
+        <tr><th>状态码</th><th><code>error.message</code></th><th>说明</th></tr>
+        <tr><td>400</td><td><code>id invalid</code> / <code>answer required</code></td><td>id 格式非法或回答为空。</td></tr>
+        <tr><td>404</td><td><code>ask not found</code></td><td>提问不存在（已超时、已取消或已回答完成）。</td></tr>
+        <tr><td>409</td><td><code>ask already answered</code></td><td>该提问已经被回答过。</td></tr>
+        <tr><td>500</td><td><code>ask save failed</code></td><td>回答写入失败。</td></tr>
+      </table></div>
+    </section>
+
+    <!-- ask_user flow -->
+    <section class="card" id="flow">
+      <h2>ask_user 交互时序</h2>
+      <ol>
+        <li>模型在某一轮返回 <code>ask_user</code> 的 <code>tool_calls</code>（参数 <code>question</code> 必填，<code>options</code> 可选）。</li>
+        <li>服务端执行 <code>ask_user</code> 工具：生成 64 位十六进制 id（与 llm-agent 一致），在 SSE 中推送 <code>agent_ask_user</code> 事件，然后阻塞等待回答（最长 300 秒）。</li>
+        <li>页面收到事件后在输入区上方的提问队列（<code>#askQueue</code>）渲染卡片：问题、可点击的选项按钮、文本输入框与「提交」按钮，状态显示「等待你的回答…」。</li>
+        <li>用户选择选项或输入文本提交，页面调用 <code>POST /api/v1/ask_user/answer</code>；按钮与输入框置灰，状态变为「提交中…」。</li>
+        <li>服务端把回答写入等待槽位：<code>ask_user</code> 工具返回 <code>{ "ok": true, "answer": "A" }</code>，作为 <code>tool</code> 消息追加后继续下一轮模型请求；同时 SSE 中的 <code>agent_tool</code> 事件更新为「成功」。</li>
+        <li>页面卡片状态显示「已提交：A」，1.5 秒后卡片自动移除；模型基于回答继续生成最终回复。</li>
+      </ol>
+      <div class="callout warn">超时（300 秒）时工具返回 <code>{ "ok": false, "cancelled": true, "error": "等待用户回答超时" }</code>，模型可自行决定后续处理。清空对话或断开 SSE 会中止当前轮次并清理等待中的提问；同步 <code>sub_agent</code> 内部不支持 <code>ask_user</code>（会返回 <code>当前非流式请求，不支持向用户提问，请自行决定并说明</code>）。</div>
+    </section>
+
+    <!-- logs -->
+    <section class="card" id="logs">
+      <h2>日志接口</h2>
+      <p>格式与 llm-agent / llm-proxy 的调用日志一致（<code>timestamp</code>、<code>request</code>、<code>code</code>、<code>response</code>），但直接保存在内存中：每次 <code>/api/v1/chat/completions</code> 请求结束时记录一条，最多保留最近 100 条（超出后丢弃最早的记录），重启程序后清空。请求参数错误、模型不存在、上游失败与正常回复都会记录。</p>
+      <div class="table-wrap"><table>
+        <tr><th>方法</th><th>路径</th><th>说明</th></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/api/v1/log/view</code></td><td>返回内存中的日志记录数组（按时间顺序）。</td></tr>
+        <tr><td><span class="method get">GET</span></td><td><code>/api/v1/log/clear</code></td><td>清空内存日志，返回 <code>text/plain</code> 的 <code>clear ok</code>（与 llm-agent / llm-proxy 一致）。</td></tr>
+      </table></div>
+      <div class="code-wrap" data-lang="json"><pre><code>[
+  {
+    "timestamp": "2026-12-25 19:00:00",
+    "request": { "model": "qwen3-30b", "messages": [{ "role": "user", "content": "你好" }], "stream": true },
+    "code": 200,
+    "response": {
+      "id": "chatcmpl-...",
+      "object": "chat.completion",
+      "model": "qwen3-30b",
+      "choices": [{ "index": 0, "message": { "role": "assistant", "content": "你好！" }, "finish_reason": "stop" }],
+      "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 },
+      "agent_trace": []
+    }
+  }
+]</code></pre></div>
+      <p class="muted">日志包含完整请求（含对话历史）与响应内容，仅保存在当前进程内存中，不写入磁盘；模型列表等 GET 请求不记录。</p>
+    </section>
+
+    <!-- 工具参考 -->
+    <section class="card" id="tools">
+      <h2>工具参考</h2>
+      <p>以下 5 个工具在每一轮模型请求时以 function calling 的定义发送给上游模型。工具统一返回 JSON 对象：成功为 <code>{ "ok": true, ... }</code>，失败为 <code>{ "ok": false, "error": "..." }</code>；相对路径均相对当前工作目录解析。</p>
+
+      <div class="tool" id="tool-read-file">
+        <h3>read_file</h3>
+        <p>读取文件的基础信息与文本内容，支持按行范围读取与长度截断；二进制文件会被拒绝。</p>
+        <div class="table-wrap"><table>
+          <tr><th>参数</th><th>必填</th><th>说明</th></tr>
+          <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>文件路径，绝对路径或相对工作目录。</td></tr>
+          <tr><td><code>start_line</code></td><td><span class="tag optional">可选</span></td><td>起始行号（从 1 开始），默认 1。</td></tr>
+          <tr><td><code>end_line</code></td><td><span class="tag optional">可选</span></td><td>结束行号（包含），默认读到文件末尾；不能小于 <code>start_line</code>。</td></tr>
+          <tr><td><code>max_chars</code></td><td><span class="tag optional">可选</span></td><td>返回内容的最大字符数，默认 50000，上限 50000。</td></tr>
+        </table></div>
+        <p>自动检测文本编码（UTF-8 含/不含 BOM、UTF-16、UTF-32、GB18030 等）。返回字段：<code>ok</code>、<code>path</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>encoding</code>、<code>has_bom</code>、<code>total_lines</code>、<code>start_line</code>、<code>end_line</code>、<code>returned_lines</code>、<code>truncated</code>、<code>content</code>。</p>
+      </div>
+
+      <div class="tool" id="tool-write-file">
+        <h3>write_file</h3>
+        <p>写入文本文件；修改已有文件前会自动备份到 <code>%TEMP%\my-llm-agent-backups\yyyyMMdd-HHmmss-xxxx.ext</code>，并在结果中返回 <code>backup</code> 路径。</p>
+        <div class="table-wrap"><table>
+          <tr><th>参数</th><th>必填</th><th>说明</th></tr>
+          <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>文件路径，绝对路径或相对工作目录。</td></tr>
+          <tr><td><code>content</code></td><td><span class="tag required">必填</span></td><td>要写入的完整字符内容，可为空字符串。</td></tr>
+          <tr><td><code>start_line</code></td><td><span class="tag optional">可选</span></td><td>省略时覆盖整个文件（不存在则创建）；提供时从该行开始局部替换/插入（可为「总行数 + 1」表示末尾追加）。</td></tr>
+          <tr><td><code>original_content</code></td><td><span class="tag optional">可选</span></td><td>期望的原始内容：整文件写入时与当前文件完整内容严格比较；局部写入时按行严格匹配 <code>original_content</code>。不匹配则不修改文件并返回错误。局部写入且 <code>original_content</code> 为空/省略时表示在 <code>start_line</code> 前插入 <code>content</code>。</td></tr>
+        </table></div>
+        <p>返回字段：<code>ok</code>、<code>modified</code>、<code>path</code>、<code>created</code>、<code>action</code>（<code>create</code> / <code>overwrite</code> / 局部写入）、<code>backup</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>total_lines</code>、<code>encoding</code>、<code>has_bom</code>。</p>
+      </div>
+
+      <div class="tool" id="tool-run-file">
+        <h3>run_file</h3>
+        <p>执行本地可执行文件或脚本，返回退出码与输出。工作目录为当前 Agent 工作目录，不弹出窗口。</p>
+        <div class="table-wrap"><table>
+          <tr><th>参数</th><th>必填</th><th>说明</th></tr>
+          <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>可执行文件或脚本路径：绝对路径、相对工作目录，或 <code>PATH</code> 中的命令名。仅支持 <code>.exe</code>、<code>.bat</code>、<code>.cmd</code>、<code>.py</code>；<code>.py</code> 通过 <code>python.exe -X utf8</code> 执行。</td></tr>
+          <tr><td><code>arguments</code></td><td><span class="tag optional">可选</span></td><td>传给程序或脚本的参数字符串，原样传递，默认空。</td></tr>
+        </table></div>
+        <p>stdout / stderr 分别最多取 40000 字节，并各自截断为最多 8000 字符（超出时 <code>stdout_truncated</code> / <code>stderr_truncated</code> 为 <code>true</code>）。不内置超时，运行期间可通过清空对话或断开 SSE 中止并结束进程树。返回字段：<code>ok</code>（退出码为 0）、<code>path</code>、<code>arguments</code>、<code>exit_code</code>、<code>stdout</code>、<code>stderr</code>、<code>stdout_truncated</code>、<code>stderr_truncated</code>、<code>duration_ms</code>、<code>working_directory</code>。</p>
+      </div>
+
+      <div class="tool" id="tool-sub-agent">
+        <h3>sub_agent</h3>
+        <p>同步启动一个或多个子 Agent 任务：每个任务在独立的 PowerShell Runspace 中运行一个子 Agent（使用相同模型配置与工具集，不能再次向用户提问）。</p>
+        <div class="table-wrap"><table>
+          <tr><th>参数</th><th>必填</th><th>说明</th></tr>
+          <tr><td><code>tasks</code></td><td><span class="tag optional">二选一</span></td><td>任务指令内容（字符串，或字符串数组；每一项启动一个子 Agent）。</td></tr>
+          <tr><td><code>task_files</code></td><td><span class="tag optional">二选一</span></td><td>任务指令文件路径（字符串或字符串数组），读取文件内容作为任务；兼容 <code>commands</code> / <code>command</code> / <code>command_files</code> 别名。</td></tr>
+          <tr><td><code>wait</code></td><td><span class="tag optional">可选</span></td><td>仅支持同步等待（默认 <code>true</code>）；传 <code>false</code> 会返回错误提示改用 <code>wait=true</code>。</td></tr>
+        </table></div>
+        <p>限制：单次最多 16 个任务；全局同时运行的子 Agent 最多 8 个；嵌套深度上限 3 层。返回结构：</p>
+        <div class="code-wrap" data-lang="json"><pre><code>{
+  "ok": true,
+  "mode": "sync",
+  "total": 1,
+  "succeeded": 1,
+  "failed": 0,
+  "results": [
+    {
+      "job_id": "sub-ac026de2-1",
+      "index": 1,
+      "task_preview": "简单任务的前 120 个字符...",
+      "status": "completed",
+      "ok": true,
+      "output": "子任务输出",
+      "error": "",
+      "elapsed_ms": 1234,
+      "tool_calls": 0
+    }
+  ]
+}</code></pre></div>
+      </div>
+
+      <div class="tool" id="tool-ask-user">
+        <h3>ask_user</h3>
+        <p>向用户提问并等待回答，适用于需要用户确认或补充信息的场景（仅在流式主对话中可用）。</p>
+        <div class="table-wrap"><table>
+          <tr><th>参数</th><th>必填</th><th>说明</th></tr>
+          <tr><td><code>question</code></td><td><span class="tag required">必填</span></td><td>要向用户提出的问题。</td></tr>
+          <tr><td><code>options</code></td><td><span class="tag optional">可选</span></td><td>选项字符串数组（去除首尾空白、忽略空项，用户也可以不选而手动输入）。</td></tr>
+        </table></div>
+        <p>返回：<code>{ "ok": true, "answer": "用户回答" }</code>；超时或取消返回 <code>{ "ok": false, "cancelled": true, "error": "..." }</code>。交互流程见上文「ask_user 交互时序」。</p>
+      </div>
+    </section>
+
+    <!-- 限制与差异 -->
+    <section class="card" id="limits">
+      <h2>限制与 llm-agent 线上服务的差异</h2>
+      <ul>
+        <li><strong>无鉴权</strong>：没有 llm-agent 线上页面的密码验证、会话 <code>X-Session-Id</code> 与 <code>/v1/auth/verify</code> 接口；接口仅供本机内嵌页面与本地脚本使用。</li>
+        <li><strong>工具集不同</strong>：用 <code>run_file</code>（.exe / .bat / .cmd / .py）替代线上版的 <code>run_command</code>，并新增同步 <code>sub_agent</code>；<code>read_file</code> / <code>write_file</code> 支持按行读取、局部替换、原文校验与自动备份。</li>
+        <li><strong>接口与线上版对齐</strong>：已实现 <code>/api/v1/models</code>、<code>/api/v1/models/{id}</code>、<code>/api/v1/chat/completions</code>（SSE 流式 / 非流式 JSON）、<code>/api/v1/ask_user/answer</code>、<code>/api/v1/log/view</code>、<code>/api/v1/log/clear</code>；<code>ask_user</code> id 为 64 位小写十六进制，SSE 首帧携带 <code>role</code>，上游返回 usage 时追加 usage 帧；调用日志不写文件，只保存在内存中（最多 100 条，重启清空）。</li>
+        <li><strong>sub_agent 仅同步</strong>：不支持异步 <code>wait=false</code> 与完成通知（桌面版没有后台通知通道）。</li>
+        <li><strong>run_file 范围</strong>：仅支持 <code>.exe / .bat / .cmd / .py</code>，没有 <code>timeout</code> 参数，输出按 8000 字符截断。</li>
+        <li><strong>界面差异</strong>：页面不显示 Token 用量统计与推理耗时外的性能指标；模型自动切换、错误提示、提问卡片等交互与 llm-agent 页面保持一致。</li>
+      </ul>
+      <h3>运行与安全</h3>
+      <ul>
+        <li>HTTP 服务仅绑定 <code>127.0.0.1</code> 的回环地址，不监听局域网；每次启动端口随机。</li>
+        <li><strong>请勿将端口暴露到公网或做端口转发</strong>：接口没有鉴权，且模型工具可读写工作目录中的文件并执行本地脚本，请只使用可信的模型配置与提示内容。</li>
+        <li>每个 SSE 请求对应一次独立 Agent 轮次，运行在独立的 PowerShell Runspace 中；关闭窗口会停止监听并退出进程。</li>
+        <li>清空对话、刷新页面或关闭窗口时，页面会中止当前请求：服务端检测到连接断开后中止在途模型 HTTP 请求、结束本地子进程并停止工具循环。</li>
+      </ul>
+    </section>
+
+    <!-- 调用示例 -->
+    <section class="card" id="client">
+      <h2>调用示例</h2>
+      <h3>在页面内使用</h3>
+      <ul>
+        <li>顶部工具栏：选择模型、<code>刷新模型</code>（重新读取 <code>models.json</code>）、<code>复制对话</code>（以 JSON 复制全部对话记录到剪贴板）、<code>清空对话</code>（中止当前轮次并清空消息）、<code>API 文档</code>（本页面）。</li>
+        <li>输入框：<code>Enter</code> 发送，<code>Shift + Enter</code> 换行；对话进行中输入的消息会进入待发送队列，可在队列项点击 <code>×</code> 移回输入框。</li>
+        <li>消息区：推理过程与工具调用按轮次分组折叠，工具调用展示参数与结果 JSON；Markdown 渲染支持标题、列表、表格、引用、代码高亮与代码块复制。</li>
+      </ul>
+      <h3>PowerShell 获取模型列表</h3>
+      <p>端口每次启动随机，可在文档页地址栏或启动后通过监听端口查看；下方用 <code>&lt;当前地址&gt;</code> 表示当前文档页的源（如 <code>http://127.0.0.1:54321</code>）。</p>
+      <div class="code-wrap" data-lang="powershell"><pre><code>$base = '&lt;当前地址&gt;'
+Invoke-RestMethod -Uri "$base/api/v1/models" | ConvertTo-Json -Depth 5</code></pre></div>
+      <h3>curl 调用 SSE 对话</h3>
+      <div class="code-wrap" data-lang="bash"><pre><code>curl.exe -N -X POST "&lt;当前地址&gt;/api/v1/chat/completions" ^
+  -H "Content-Type: application/json" ^
+  -d "{\"model\":\"qwen3-30b\",\"messages\":[{\"role\":\"user\",\"content\":\"你好\"}],\"stream\":true}"</code></pre></div>
+      <p class="muted">省略 <code>stream</code> 字段（或传 <code>false</code>）时返回非流式 <code>chat.completion</code> JSON；去掉上面命令中的 <code>"stream":true</code> 即可。</p>
+      <h3>浏览器 JavaScript 读取 SSE</h3>
+      <div class="code-wrap" data-lang="javascript"><pre><code>const response = await fetch('/api/v1/chat/completions', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    model: 'qwen3-30b',
+    messages: [{ role: 'user', content: '你好' }],
+    stream: true
+  })
+});
+const reader = response.body.getReader();
+const decoder = new TextDecoder();
+while (true) {
+  const { value, done } = await reader.read();
+  if (done) break;
+  for (const line of decoder.decode(value, { stream: true }).split('\n')) {
+    if (!line.startsWith('data:')) continue;
+    const data = line.slice(5).trim();
+    if (data === '[DONE]') return;
+    const payload = JSON.parse(data);
+    if (payload.type === 'agent_tool') console.log('tool', payload.name, payload.result);
+    // choices[0].delta.content / reasoning_content / agent_trace ...
+  }
+}</code></pre></div>
+    </section>
+
+    <footer>
+      <span>MyLLMAgent 本地 API 文档 · 由本地服务 /api/index.html 提供</span>
+      <a href="../">← 返回对话</a>
+    </footer>
+  </main>
+</div>
+
+<script>
+  (function () {
+    // 代码块添加复制按钮
+    document.querySelectorAll('.code-wrap').forEach(function (wrap) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'copy-btn';
+      button.textContent = '复制';
+      button.addEventListener('click', async function () {
+        const code = wrap.querySelector('code');
+        const text = code ? code.textContent : '';
+        let copied = false;
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch (error) {
+          try {
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            copied = document.execCommand('copy');
+            document.body.removeChild(area);
+          } catch (fallbackError) { copied = false; }
+        }
+        if (copied) {
+          button.textContent = '已复制';
+          window.setTimeout(function () { button.textContent = '复制'; }, 1500);
+        }
+      });
+      wrap.appendChild(button);
+    });
+
+    // 目录高亮当前阅读章节
+    const links = Array.from(document.querySelectorAll('#toc a'));
+    const sections = links.map(function (link) {
+      const id = link.getAttribute('href').slice(1);
+      return document.getElementById(id);
+    }).filter(Boolean);
+    function setActive(id) {
+      links.forEach(function (link) {
+        link.classList.toggle('active', link.getAttribute('href') === '#' + id);
+      });
+    }
+    if ('IntersectionObserver' in window && sections.length) {
+      const observer = new IntersectionObserver(function (entries) {
+        const visible = entries.filter(function (entry) { return entry.isIntersecting; })
+          .sort(function (a, b) { return a.boundingClientRect.top - b.boundingClientRect.top; });
+        if (visible.length) setActive(visible[0].target.id);
+      }, { rootMargin: '-72px 0px -65% 0px', threshold: 0 });
+      sections.forEach(function (section) { observer.observe(section); });
+    }
+  })();
+</script>
+</body>
+</html>
