@@ -284,8 +284,9 @@ exit /b 0
         )
     )
 
-    REM 删除多余的引号
+    REM 删除多余的引号和空格
     set "input=!input:"=!"
+    set "input=!input: =!"
     if "!input!"=="" (
         echo 输入不能为空，请重新输入
         echo.
