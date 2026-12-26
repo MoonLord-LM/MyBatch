@@ -349,6 +349,7 @@ function Get-AgentSystemPrompt { param([hashtable]$Config)
 当前时间：$([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'))
 操作系统：$([Environment]::OSVersion.VersionString)
 工作目录：$([string]$Config['workingDirectory'])
+当前编码：chcp $([Console]::OutputEncoding.CodePage)
 
 需要注意，后续的所有操作，都必须严格按照以下规范执行，除非得到用户的额外确认和明确同意：
 1. 只允许在当前工程所在文件夹和系统临时文件夹内新增、修改、删除文件，禁止直接访问其它文件夹的文件

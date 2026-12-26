@@ -1380,6 +1380,8 @@
           if (failure && typeof failure === 'object') failure.modelLabel = modelLabel(model);
           throw failure || new Error('<请求失败>');
         }
+        modelEl.value = next.id;
+        syncModel();
         addAttemptError(failure, model, assistantItem);
         addNoticeBubble(model.id + ' ' + failureReason + '，切换 ' + next.id, assistantItem);
         continue;
@@ -1435,8 +1437,6 @@
           addErrorBubble('<模型未生成正文>', '模型：' + modelLabel(result.model));
         }
         closeProcessBlocks(replyView);
-        modelEl.value = result.model.id;
-        syncModel();
       } catch (error) {
         if (messageSession !== sessionId) return;
         if (error && error.name === 'AbortError') {
