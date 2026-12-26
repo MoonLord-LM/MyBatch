@@ -7,8 +7,7 @@
   <link rel="stylesheet" href="vendor/highlight.min.css">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { color: #1f2328; line-height: 1.6; background: #fafafa; }
-    body { --nav-h: 0px; font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; }
+    body { color: #1f2328; line-height: 1.6; background: #fafafa; font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; }
     main.wrap { max-width: none; margin: 0; padding: 8px; }
     button, textarea, select { font: inherit; }
     button { cursor: pointer; }
@@ -19,7 +18,6 @@
 
     .chat-panel {
       display: flex; flex-direction: column;
-      height: calc(100vh - var(--nav-h, 54px) - 108px);
       padding: 16px 18px 12px; background: #fff;
       border: 1px solid #e6e9ef; border-radius: 20px;
       box-shadow: 0 6px 20px rgba(31, 35, 40, .035);
@@ -151,12 +149,21 @@
     }
 
     .ask-card {
+      position: relative;
       width: 100%; max-width: 100%; padding: 12px 14px;
       background: linear-gradient(135deg, #f3efff 0%, #eef7ff 100%);
       border: 1px solid #b9a7ef; border-radius: 14px;
       box-shadow: 0 4px 16px rgba(155, 139, 232, .20);
     }
-    .ask-question { margin-bottom: 8px; color: #1f2328; font-size: 14px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .ask-close {
+      position: absolute; top: 8px; right: 10px;
+      display: flex; align-items: center; justify-content: center;
+      width: 22px; height: 22px; padding: 0; color: #7a828d;
+      font-size: 18px; line-height: 1; background: transparent;
+      border: 0; border-radius: 50%;
+    }
+    .ask-close:hover { color: #1f2328; background: rgba(155, 139, 232, .16); }
+    .ask-question { margin-bottom: 8px; padding-right: 26px; color: #1f2328; font-size: 14px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
     .ask-options { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
     .ask-option, .ask-submit {
       padding: 5px 11px; color: #1f2328; font-size: 13px; background: #fff;
@@ -227,7 +234,6 @@
     .copy-code-btn:focus-visible,
     .copy-code-btn.copied,
     .copy-code-btn.failed { opacity: 1; pointer-events: auto; }
-    @media (hover: none) { .copy-code-btn { opacity: 1; pointer-events: auto; } }
     .copy-code-btn:hover { color: #0969da; border-color: #0969da; }
     .copy-code-btn.copied { color: #1a7f37; border-color: #1a7f37; }
     .copy-code-btn.failed { color: #b3261e; border-color: #b3261e; }
@@ -261,48 +267,6 @@
       overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
     }
 
-    .auth-overlay {
-      position: fixed; inset: 0; z-index: 2000; display: flex; align-items: center; justify-content: center;
-      padding: 20px; background: rgba(31, 35, 40, .38);
-    }
-    .auth-overlay[hidden] { display: none; }
-    .auth-dialog {
-      width: 100%; max-width: 360px; padding: 22px 22px 20px; background: #fff;
-      border: 1px solid #e6e9ef; border-radius: 18px; box-shadow: 0 18px 48px rgba(31, 35, 40, .18);
-    }
-    .auth-title { margin: 0 0 6px; color: #1f2328; font-size: 20px; line-height: 1.3; }
-    .auth-message { margin: 0 0 14px; color: #68717d; font-size: 14px; }
-    .auth-input {
-      display: block; width: 100%; padding: 10px 14px; color: #1f2328; background: #fff;
-      border: 1px solid #e1e5ea; border-radius: 12px; outline: none; font-size: 16px;
-      /* 非密码字段：避免浏览器弹出「记住密码」，同时保留圆点遮盖 */
-      -webkit-text-security: disc;
-    }
-    .auth-input:focus { border-color: #9b8be8; box-shadow: 0 0 0 3px rgba(155, 139, 232, .14); }
-    .auth-error { min-height: 20px; margin: 8px 0 10px; color: #b3261e; font-size: 13px; }
-    .auth-submit {
-      display: block; width: 100%; padding: 10px 16px; color: #fff; font-size: 16px; font-weight: 600;
-      background: linear-gradient(135deg, #6ba0ea, #9b6fe0); border: 0; border-radius: 12px; cursor: pointer;
-    }
-    .auth-submit:hover:not(:disabled) { opacity: .92; }
-    .auth-submit:disabled { opacity: .6; cursor: not-allowed; }
-
-    @media (max-width: 600px) {
-      .chat-panel { padding: 12px; border-radius: 16px; }
-      .chat-toolbar { gap: 8px; padding: 2px 0 8px; }
-      .model-select { flex: 1; min-width: 120px; }
-      .toolbar-actions { margin-left: auto; }
-      .plain-button { margin-left: 0; padding: 5px 8px; }
-      .conversation { padding: 12px 2px; }
-      .welcome { padding: 20px 12px; }
-      .welcome strong { font-size: 22px; }
-      .message { margin-bottom: 20px; }
-      .composer { border-radius: 20px; }
-      .composer textarea { min-height: 100px; max-height: 50vh; padding: 8px 58px 38px 12px; border-radius: 20px; }
-      .send-button { right: 18px; bottom: 10px; width: 36px; height: 36px; min-width: 36px; }
-    }
-
-    /* 桌面宿主：去掉页面标题，对话面板铺满窗口并仅保留 8px 外边距 */
     main.wrap { height: 100vh; }
     main.wrap .chat-panel { height: calc(100vh - 16px); }
   </style>
@@ -340,16 +304,6 @@
     </section>
   </main>
 
-  <div class="auth-overlay" id="authOverlay" hidden>
-    <form class="auth-dialog" id="authForm" role="dialog" aria-modal="true" aria-labelledby="authTitle">
-      <h2 class="auth-title" id="authTitle">权限验证</h2>
-      <p class="auth-message" id="authMessage">本页功能需要管理员权限，请输入密码使用。</p>
-      <input class="auth-input" id="authPassword" type="text" placeholder="请输入密码" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off" aria-label="访问密码">
-      <p class="auth-error" id="authError" role="alert"></p>
-      <button class="auth-submit" id="authSubmit" type="submit">验证</button>
-    </form>
-  </div>
-
   <script src="vendor/markdown-it.min.js"></script>
   <script src="vendor/purify.min.js"></script>
   <script src="vendor/highlight.min.js"></script>
@@ -360,32 +314,12 @@
     const apiBase = new URL('/api', window.location.origin);
     const modelsUrl = new URL(apiBase.href + '/v1/models');
     const completionsUrl = new URL(apiBase.href + '/v1/chat/completions');
-    const verifyUrl = new URL(apiBase.href + '/v1/auth/verify');
     const askAnswerUrl = new URL(apiBase.href + '/v1/ask_user/answer');
     const $ = function (id) { return document.getElementById(id); };
-    const markdownEngine = window.markdownit && window.DOMPurify
-      ? window.markdownit({ html: true, linkify: true, breaks: true })
-      : null;
-
-    function legacyCopy(text) {
-      const area = document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', '');
-      area.style.position = 'fixed';
-      area.style.left = '-9999px';
-      document.body.appendChild(area);
-      area.select();
-      let ok = false;
-      try { ok = document.execCommand('copy'); } catch (error) {}
-      area.remove();
-      return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
-    }
+    const markdownEngine = window.markdownit({ html: true, linkify: true, breaks: true });
 
     function copyText(text) {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        return navigator.clipboard.writeText(text).catch(function () { return legacyCopy(text); });
-      }
-      return legacyCopy(text);
+      return navigator.clipboard.writeText(text);
     }
 
     function attachCodeCopy(pre) {
@@ -422,10 +356,6 @@
     }
 
     function renderMarkdown(element, text) {
-      if (!markdownEngine) {
-        element.textContent = trimBlankLines(text);
-        return;
-      }
       element.innerHTML = window.DOMPurify.sanitize(markdownEngine.render(text));
       element.classList.add('rendered');
       if (window.hljs) {
@@ -449,12 +379,6 @@
     const formEl = $('chatForm');
     const inputEl = $('messageInput');
     const sendEl = $('sendButton');
-    const authOverlayEl = $('authOverlay');
-    const authFormEl = $('authForm');
-    const authInputEl = $('authPassword');
-    const authSubmitEl = $('authSubmit');
-    const authMessageEl = $('authMessage');
-    const authErrorEl = $('authError');
 
     copyEl.style.minWidth = copyEl.offsetWidth + 'px';
 
@@ -469,10 +393,6 @@
     let sending = false;
     let activeController = null;
     let sessionId = 0;
-    let authSessionId = '';
-    let authPromise = null;
-    let authResolve = null;
-    let authVerifying = false;
 
     function updateControls() {
       sendEl.disabled = loadingModels || models.length === 0 || !inputEl.value.trim();
@@ -480,62 +400,6 @@
       reloadEl.disabled = loadingModels || sending;
 
       panelEl.setAttribute('aria-busy', sending ? 'true' : 'false');
-    }
-
-    function updateAuthControls() {
-      authInputEl.disabled = authVerifying;
-      authSubmitEl.disabled = authVerifying;
-      authSubmitEl.textContent = authVerifying ? '验证中…' : '验证';
-    }
-
-    function promptAuth(message) {
-      if (!authPromise) {
-        authMessageEl.textContent = message;
-        authErrorEl.textContent = '';
-        authInputEl.value = '';
-        authOverlayEl.hidden = false;
-        updateAuthControls();
-        window.setTimeout(function () { authInputEl.focus(); }, 0);
-        authPromise = new Promise(function (resolve) { authResolve = resolve; });
-      } else if (message) {
-        authMessageEl.textContent = message;
-      }
-      return authPromise;
-    }
-
-    async function verifyPassword(password) {
-      const response = await fetch(verifyUrl.href, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: password })
-      });
-      let data = null;
-      try { data = await response.json(); } catch (error) {}
-      if (!response.ok || !data || typeof data.session_id !== 'string' || !data.session_id) {
-        const detail = data && data.error ? (data.error.message || data.error.code || '') : '';
-        if (response.status === 401 && detail === 'password incorrect') {
-          throw new Error('密码错误，请重新输入');
-        }
-        throw new Error(detail || ('HTTP ' + response.status));
-      }
-      return data.session_id;
-    }
-
-    function fetchWithSession(url, options) {
-      const nextOptions = Object.assign({}, options || {});
-      const headers = Object.assign({}, options && options.headers ? options.headers : {});
-      if (authSessionId) headers['X-Session-Id'] = authSessionId;
-      nextOptions.headers = headers;
-      return fetch(url, nextOptions);
-    }
-
-    async function fetchWithAuth(url, options) {
-      let response = await fetchWithSession(url, options);
-      if (response.status !== 401) return response;
-      const hadSession = authSessionId !== '';
-      authSessionId = '';
-      await promptAuth(hadSession ? '验证已过期，请重新输入密码' : '本页功能需要管理员权限，请输入密码使用。');
-      return fetchWithSession(url, options);
     }
 
     function modelLabel(model) {
@@ -829,6 +693,13 @@
       const card = document.createElement('div');
       card.className = 'ask-card';
       card.setAttribute('aria-label', '向用户提问');
+      const closeButton = document.createElement('button');
+      closeButton.type = 'button';
+      closeButton.className = 'ask-close';
+      closeButton.textContent = '×';
+      closeButton.title = '关闭并放弃回答';
+      closeButton.setAttribute('aria-label', '关闭并放弃回答');
+      card.appendChild(closeButton);
       const question = document.createElement('div');
       question.className = 'ask-question';
       question.textContent = payload.question || '';
@@ -838,11 +709,52 @@
       status.textContent = '等待你的回答…';
       const controls = [];
       let submitting = false;
+      let expired = false;
+      let closed = false;
+      let remaining = typeof payload.timeout_seconds === 'number' && payload.timeout_seconds > 0 ? Math.floor(payload.timeout_seconds) : 0;
+      let countdownTimer = null;
       function setDisabled(disabled) {
         controls.forEach(function (control) { control.disabled = disabled; });
       }
+      function stopCountdown() {
+        if (countdownTimer) {
+          clearInterval(countdownTimer);
+          countdownTimer = null;
+        }
+      }
+      function renderCountdown() {
+        if (remaining > 0) {
+          status.textContent = '等待你的回答…（剩余 ' + remaining + ' 秒）';
+          return;
+        }
+        expired = true;
+        stopCountdown();
+        setDisabled(true);
+        status.textContent = '已超时，问题已失效';
+      }
+      function removeCard() {
+        stopCountdown();
+        if (card.parentNode) card.parentNode.removeChild(card);
+      }
+      closeButton.addEventListener('click', function () {
+        if (closed) return;
+        closed = true;
+        removeCard();
+        fetch(askAnswerUrl.href, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: payload.id, action: 'cancel' })
+        }).catch(function () {});
+      });
+      if (remaining > 0) {
+        renderCountdown();
+        countdownTimer = window.setInterval(function () {
+          remaining -= 1;
+          renderCountdown();
+        }, 1000);
+      }
       async function submitAnswer(answer, chosen) {
-        if (submitting) return;
+        if (submitting || expired || closed) return;
         if (!answer) {
           status.textContent = '请输入内容';
           return;
@@ -852,7 +764,7 @@
         if (chosen) chosen.classList.add('selected');
         status.textContent = '提交中…';
         try {
-          const response = await fetchWithAuth(askAnswerUrl.href, {
+          const response = await fetch(askAnswerUrl.href, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ id: payload.id, answer: answer })
@@ -863,14 +775,22 @@
               const data = await response.json();
               if (data && data.error) detail = data.error.message || data.error.code || detail;
             } catch (error) {}
-            throw new Error(detail);
+            const requestError = new Error(detail);
+            requestError.status = response.status;
+            throw requestError;
           }
+          stopCountdown();
           status.textContent = '已提交：' + answer;
-          window.setTimeout(function () {
-            if (card.parentNode) card.parentNode.removeChild(card);
-          }, 1500);
+          window.setTimeout(removeCard, 1500);
         } catch (error) {
           submitting = false;
+          if (error && error.status === 410) {
+            expired = true;
+            stopCountdown();
+            setDisabled(true);
+            status.textContent = '已超时，问题已失效';
+            return;
+          }
           setDisabled(false);
           if (chosen) chosen.classList.remove('selected');
           status.textContent = '提交失败：' + (error && error.message ? error.message : '未知错误');
@@ -1038,7 +958,7 @@
       if (welcomeInfoEl) welcomeInfoEl.textContent = '正在加载模型…';
       updateControls();
       try {
-        const response = await fetchWithAuth(modelsUrl.href, { cache: 'no-store' });
+        const response = await fetch(modelsUrl.href, { cache: 'no-store' });
         if (!response.ok) {
           throw new Error('HTTP ' + response.status + '：' + (await responseError(response)).detail);
         }
@@ -1178,36 +1098,10 @@
         return (reasoning != null && contentText(reasoning) !== '') || (update.content != null && contentText(update.content) !== '');
       }
 
-      if (!response.body || !response.body.getReader) {
-        const raw = await response.text();
-        try {
-          const payload = JSON.parse(raw);
-          if (payload && payload.error) extractResponseText(payload);
-          const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
-          const message = choice && (choice.message || choice.delta) ? (choice.message || choice.delta) : {};
-          const payloadTrace = payload && Array.isArray(payload.agent_trace) ? payload.agent_trace : [];
-          if (payloadTrace.length) reconcileTrace(replyView, payloadTrace);
-          appendMessageDelta(message);
-          return {
-            text: collectAnswerText(replyView),
-            finishReason: choice && choice.finish_reason ? choice.finish_reason : '',
-            trace: payloadTrace
-          };
-        } catch (error) {
-          if (error instanceof SyntaxError) {
-            appendContent(replyView, raw.trim());
-            return { text: collectAnswerText(replyView), finishReason: '', trace: [] };
-          }
-          throw error;
-        }
-      }
-
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
-      let rawBody = '';
       let dataLines = [];
-      let sawData = false;
       let finishReason = '';
       let trace = [];
 
@@ -1248,45 +1142,22 @@
           }
           return;
         }
-        if (line.indexOf('data:') === 0) {
-          sawData = true;
-          dataLines.push(line.slice(5).replace(/^ /, ''));
-        }
+        if (line.indexOf('data:') === 0) dataLines.push(line.slice(5).replace(/^ /, ''));
       }
 
       while (true) {
         const result = await reader.read();
         if (result.done) break;
-        const chunk = decoder.decode(result.value, { stream: true });
-        rawBody += chunk;
-        buffer += chunk;
+        buffer += decoder.decode(result.value, { stream: true });
         buffer = buffer.replace(/\r\n/g, '\n');
         const lines = buffer.split('\n');
         buffer = lines.pop();
         lines.forEach(processLine);
       }
-      const last = decoder.decode();
-      rawBody += last;
-      buffer += last;
+      buffer += decoder.decode();
       buffer = buffer.replace(/\r\n/g, '\n');
       if (buffer) processLine(buffer);
       if (dataLines.length) handleEvent(dataLines.join('\n'));
-
-      if (!sawData) {
-        try {
-          const payload = JSON.parse(rawBody);
-          if (payload && payload.error) extractResponseText(payload);
-          const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
-          const message = choice && (choice.message || choice.delta) ? (choice.message || choice.delta) : {};
-          if (payload && Array.isArray(payload.agent_trace)) trace = payload.agent_trace;
-          if (trace.length) reconcileTrace(replyView, trace);
-          appendMessageDelta(message);
-          if (choice && choice.finish_reason) finishReason = choice.finish_reason;
-        } catch (error) {
-          if (!(error instanceof SyntaxError)) throw error;
-          appendContent(replyView, rawBody.trim());
-        }
-      }
       return { text: collectAnswerText(replyView), finishReason: finishReason, trace: trace };
     }
 
@@ -1348,7 +1219,7 @@
         let failure = null;
         let failureReason = '';
         try {
-          response = await fetchWithAuth(completionsUrl.href, {
+          response = await fetch(completionsUrl.href, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
             body: JSON.stringify({
@@ -1503,40 +1374,6 @@
     }
 
     reloadEl.addEventListener('click', loadModels);
-
-    authFormEl.addEventListener('submit', async function (event) {
-      event.preventDefault();
-      if (authVerifying) return;
-      const password = authInputEl.value;
-      if (!password) {
-        authErrorEl.textContent = '请输入密码';
-        authInputEl.focus();
-        return;
-      }
-      authVerifying = true;
-      authErrorEl.textContent = '';
-      updateAuthControls();
-      try {
-        authSessionId = await verifyPassword(password);
-        authVerifying = false;
-        authOverlayEl.hidden = true;
-        authInputEl.value = '';
-        updateAuthControls();
-        const resolve = authResolve;
-        authResolve = null;
-        authPromise = null;
-        if (resolve) resolve(true);
-      } catch (error) {
-        authVerifying = false;
-        updateAuthControls();
-        authErrorEl.textContent = error && error.message ? error.message : '验证失败';
-        authInputEl.select();
-        authInputEl.focus();
-      }
-    });
-    authInputEl.addEventListener('input', function () {
-      if (authErrorEl.textContent) authErrorEl.textContent = '';
-    });
 
     async function copyConversation() {
       const text = JSON.stringify(conversationRecords, null, 2);

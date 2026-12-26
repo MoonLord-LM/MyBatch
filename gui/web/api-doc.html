@@ -152,7 +152,7 @@
         <li>页面加载后请求 <code>GET /api/v1/models</code> 获取模型列表并选中默认模型。</li>
         <li>发送消息时请求 <code>POST /api/v1/chat/completions</code>，服务端读取 <code>models.json</code> 选择上游模型并进入「模型请求 ↔ 工具执行」多轮循环。</li>
         <li>服务端把推理/正文增量、工具调用、向用户提问与错误转换为 SSE 事件实时推送给页面；模型报错时由页面按列表顺序自动切换下一个模型重试。</li>
-        <li>模型调用 <code>ask_user</code> 时页面显示提问卡片，用户提交后通过 <code>POST /api/v1/ask_user/answer</code> 唤醒本轮对话继续执行。</li>
+        <li>模型调用 <code>ask_user</code> 时页面显示提问卡片（倒计时，可点击「×」关闭并放弃回答），用户提交后通过 <code>POST /api/v1/ask_user/answer</code> 唤醒本轮对话继续执行。</li>
       </ol>
     </section>
 
@@ -190,6 +190,7 @@
         <tr><td><code>apiKey</code></td><td><span class="tag optional">可选</span></td><td>上游接口密钥，作为 <code>Authorization: Bearer &lt;apiKey&gt;</code> 发送；本地无鉴权服务可留空字符串。</td></tr>
         <tr><td><code>name</code> / <code>vendor</code></td><td><span class="tag optional">可选</span></td><td>显示名称（优先 <code>name</code>，否则取 <code>vendor</code>），作为 <code>/api/v1/models</code> 中的 <code>owned_by</code>，页面显示为 <code>id（name）</code>。</td></tr>
         <tr><td><code>desc</code></td><td><span class="tag optional">可选</span></td><td>模型说明（配置保留字段，不参与请求）。</td></tr>
+        <tr><td><code>supportsToolCall</code></td><td><span class="tag optional">可选</span></td><td>设为 <code>false</code> 时该模型不参与 <code>/api/v1/models</code> 列表与对话（不支持工具调用的模型直接跳过）；省略或为其他值按支持处理（与 llm-agent 一致）。</td></tr>
       </table></div>
       <h3>agent 字段</h3>
       <div class="table-wrap"><table>
@@ -197,7 +198,6 @@
         <tr><td><code>agent.workingDirectory</code></td><td>默认工作目录，工具的相对路径与 <code>run_file</code> 子进程工作目录都基于它；相对路径基于脚本所在目录展开，目录不存在时回退到脚本目录。</td></tr>
         <tr><td><code>agent.model</code></td><td>默认模型 id；<code>/api/v1/models</code> 会把匹配该 id 的模型排在最前，页面加载后默认选中第一项。</td></tr>
       </table></div>
-      <p class="muted">兼容旧版：仍会读取 <code>%APPDATA%\MyLLMAgent\settings.json</code> 中保存的 <code>workingDirectory</code> 作为默认工作目录（只读）。</p>
       <h3>环境变量与命令行参数</h3>
       <div class="table-wrap"><table>
         <tr><th>方式</th><th>说明</th></tr>
@@ -220,7 +220,7 @@
         <tr><td><span class="method get">GET</span></td><td><code>/api/v1</code>、<code>/api/v1/models</code></td><td>获取可用模型列表。</td></tr>
         <tr><td><span class="method get">GET</span></td><td><code>/api/v1/models/{id}</code></td><td>查看模型信息（<code>name</code> / <code>vendor</code> / <code>desc</code>）。</td></tr>
         <tr><td><span class="method post">POST</span></td><td><code>/api/v1/chat/completions</code></td><td>发起一轮 Agent 对话：<code>stream: true</code> 返回 SSE 流，否则返回 JSON。</td></tr>
-        <tr><td><span class="method post">POST</span></td><td><code>/api/v1/ask_user/answer</code></td><td>提交 <code>ask_user</code> 提问卡片的回答。</td></tr>
+        <tr><td><span class="method post">POST</span></td><td><code>/api/v1/ask_user/answer</code></td><td>提交 <code>ask_user</code> 提问卡片的回答，或关闭卡片放弃回答。</td></tr>
         <tr><td><span class="method get">GET</span></td><td><code>/api/v1/log/view</code></td><td>查看内存中的调用日志记录（JSON 数组）。</td></tr>
         <tr><td><span class="method get">GET</span></td><td><code>/api/v1/log/clear</code></td><td>清空内存日志，返回文本 <code>clear ok</code>。</td></tr>
       </table></div>
@@ -313,7 +313,7 @@
         <tr>
           <td><code>agent_ask_user</code></td>
           <td><code>id</code>、<code>question</code>、<code>options</code>、<code>expires_at</code>、<code>timeout_seconds</code></td>
-          <td>模型调用 <code>ask_user</code> 工具，等待页面提交回答；<code>id</code> 为 64 位小写十六进制（与 llm-agent 一致），<code>expires_at</code> 为 Unix 秒，<code>timeout_seconds</code> 固定 300。</td>
+          <td>模型调用 <code>ask_user</code> 工具，等待页面提交回答或关闭卡片；<code>id</code> 为 64 位小写十六进制（与 llm-agent 一致），<code>expires_at</code> 为 Unix 秒，<code>timeout_seconds</code> 固定 300（页面用于倒计时）。</td>
         </tr>
         <tr>
           <td><code>agent_error</code></td>
@@ -389,22 +389,30 @@ data: [DONE]</code></pre></div>
     <!-- ask_user answer -->
     <section class="card" id="ask">
       <h2><span class="method post">POST</span><span class="endpoint">/api/v1/ask_user/answer</span></h2>
-      <p>提交页面提问卡片（<code>agent_ask_user</code>）的回答。提交成功后，正在等待的 <code>ask_user</code> 工具会返回 <code>{ "ok": true, "answer": "..." }</code> 并继续当前轮次的模型请求。提问 id 为 64 位小写十六进制（与 llm-agent 一致）。</p>
+      <p>提交页面提问卡片（<code>agent_ask_user</code>）的回答，或关闭卡片放弃回答。提交成功后，正在等待的 <code>ask_user</code> 工具会返回 <code>{ "ok": true, "answer": "..." }</code> 并继续当前轮次的模型请求；关闭（<code>action: "cancel"</code>）后工具返回 <code>{ "ok": false, "cancelled": true, "error": "用户已取消回答" }</code>。提问 id 为 64 位小写十六进制（与 llm-agent 一致）。</p>
       <div class="table-wrap"><table>
         <tr><th>字段</th><th>必填</th><th>说明</th></tr>
         <tr><td><code>id</code></td><td><span class="tag required">必填</span></td><td>提问 id，必须匹配 <code>^[a-f0-9]{64}$</code>（即 <code>agent_ask_user.id</code>）。</td></tr>
-        <tr><td><code>answer</code></td><td><span class="tag required">必填</span></td><td>回答文本，去除首尾空白后不能为空。</td></tr>
+        <tr><td><code>action</code></td><td><span class="tag optional">可选</span></td><td><code>cancel</code> 表示关闭卡片并放弃回答（无需 <code>answer</code>）；其他值或省略按 <code>answer</code> 处理。</td></tr>
+        <tr><td><code>answer</code></td><td><span class="tag optional">可选</span></td><td>回答文本（<code>action</code> 为 <code>answer</code> 时必填），去除首尾空白后不能为空。</td></tr>
       </table></div>
-      <div class="code-wrap" data-lang="json"><pre><code>// 请求
+      <div class="code-wrap" data-lang="json"><pre><code>// 请求（提交回答）
 { "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d", "answer": "A" }
 
+// 请求（关闭并放弃回答）
+{ "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d", "action": "cancel" }
+
 // 成功响应（200）
-{ "ok": true, "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d" }</code></pre></div>
+{ "ok": true, "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d" }
+
+// 成功响应（200，action=cancel）
+{ "ok": true, "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d", "cancelled": true }</code></pre></div>
       <div class="table-wrap"><table>
         <tr><th>状态码</th><th><code>error.message</code></th><th>说明</th></tr>
-        <tr><td>400</td><td><code>id invalid</code> / <code>answer required</code></td><td>id 格式非法或回答为空。</td></tr>
-        <tr><td>404</td><td><code>ask not found</code></td><td>提问不存在（已超时、已取消或已回答完成）。</td></tr>
-        <tr><td>409</td><td><code>ask already answered</code></td><td>该提问已经被回答过。</td></tr>
+        <tr><td>400</td><td><code>id invalid</code> / <code>answer required</code></td><td>id 格式非法，或 <code>action</code> 为 <code>answer</code> 时回答为空。</td></tr>
+        <tr><td>404</td><td><code>ask not found</code></td><td>提问不存在（从未创建，或旧记录已被清理）。</td></tr>
+        <tr><td>409</td><td><code>ask already answered</code> / <code>ask already cancelled</code></td><td>该提问已经被回答或已经被关闭。</td></tr>
+        <tr><td>410</td><td><code>已超时</code></td><td>提问创建已超过 300 秒，回答不再接受（页面据此显示「已超时，问题已失效」）。</td></tr>
         <tr><td>500</td><td><code>ask save failed</code></td><td>回答写入失败。</td></tr>
       </table></div>
     </section>
@@ -415,12 +423,13 @@ data: [DONE]</code></pre></div>
       <ol>
         <li>模型在某一轮返回 <code>ask_user</code> 的 <code>tool_calls</code>（参数 <code>question</code> 必填，<code>options</code> 可选）。</li>
         <li>服务端执行 <code>ask_user</code> 工具：生成 64 位十六进制 id（与 llm-agent 一致），在 SSE 中推送 <code>agent_ask_user</code> 事件，然后阻塞等待回答（最长 300 秒）。</li>
-        <li>页面收到事件后在输入区上方的提问队列（<code>#askQueue</code>）渲染卡片：问题、可点击的选项按钮、文本输入框与「提交」按钮，状态显示「等待你的回答…」。</li>
+        <li>页面收到事件后在输入区上方的提问队列（<code>#askQueue</code>）渲染卡片：问题、可点击的选项按钮、文本输入框与「提交」按钮、右上角「×」关闭按钮；状态按 <code>timeout_seconds</code> 倒计时显示「等待你的回答…（剩余 N 秒）」。</li>
         <li>用户选择选项或输入文本提交，页面调用 <code>POST /api/v1/ask_user/answer</code>；按钮与输入框置灰，状态变为「提交中…」。</li>
         <li>服务端把回答写入等待槽位：<code>ask_user</code> 工具返回 <code>{ "ok": true, "answer": "A" }</code>，作为 <code>tool</code> 消息追加后继续下一轮模型请求；同时 SSE 中的 <code>agent_tool</code> 事件更新为「成功」。</li>
         <li>页面卡片状态显示「已提交：A」，1.5 秒后卡片自动移除；模型基于回答继续生成最终回复。</li>
+        <li>用户点击右上角「×」关闭并放弃回答：卡片立即移除，页面调用 <code>POST /api/v1/ask_user/answer</code> 提交 <code>{ "id": "...", "action": "cancel" }</code>；<code>ask_user</code> 工具返回 <code>{ "ok": false, "cancelled": true, "error": "用户已取消回答" }</code>，模型可自行决定后续处理。</li>
       </ol>
-      <div class="callout warn">超时（300 秒）时工具返回 <code>{ "ok": false, "cancelled": true, "error": "等待用户回答超时" }</code>，模型可自行决定后续处理。清空对话或断开 SSE 会中止当前轮次并清理等待中的提问；同步 <code>sub_agent</code> 内部不支持 <code>ask_user</code>（会返回 <code>当前非流式请求，不支持向用户提问，请自行决定并说明</code>）。</div>
+      <div class="callout warn">超时（300 秒）时页面倒计时归零并禁用按钮（显示「已超时，问题已失效」），工具返回 <code>{ "ok": false, "cancelled": true, "error": "等待用户回答超时" }</code>；超时后再提交回答会收到 <span class="tag">410</span> <code>已超时</code>。清空对话或断开 SSE 会中止当前轮次；同步 <code>sub_agent</code> 内部不支持 <code>ask_user</code>（会返回 <code>当前非流式请求，不支持向用户提问，请自行决定并说明</code>）。</div>
     </section>
 
     <!-- logs -->
@@ -457,7 +466,7 @@ data: [DONE]</code></pre></div>
 
       <div class="tool" id="tool-read-file">
         <h3>read_file</h3>
-        <p>读取文件的基础信息与文本内容，支持按行范围读取与长度截断；二进制文件会被拒绝。</p>
+        <p>读取文件的基础信息与文本内容（仅支持小于 512KB 的文件），支持按行范围读取与长度截断；二进制文件会被拒绝。文件达到 512KB 时返回 <code>{ "ok": false, "error": "文件过大（N 字节），仅支持读取小于 512KB 的文件", "size_bytes": N }</code>（与 llm-agent 一致）。</p>
         <div class="table-wrap"><table>
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
           <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>文件路径，绝对路径或相对工作目录。</td></tr>
@@ -498,7 +507,7 @@ data: [DONE]</code></pre></div>
         <div class="table-wrap"><table>
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
           <tr><td><code>tasks</code></td><td><span class="tag optional">二选一</span></td><td>任务指令内容（字符串，或字符串数组；每一项启动一个子 Agent）。</td></tr>
-          <tr><td><code>task_files</code></td><td><span class="tag optional">二选一</span></td><td>任务指令文件路径（字符串或字符串数组），读取文件内容作为任务；兼容 <code>commands</code> / <code>command</code> / <code>command_files</code> 别名。</td></tr>
+          <tr><td><code>task_files</code></td><td><span class="tag optional">二选一</span></td><td>任务指令文件路径（字符串或字符串数组），读取文件内容作为任务。</td></tr>
           <tr><td><code>wait</code></td><td><span class="tag optional">可选</span></td><td>仅支持同步等待（默认 <code>true</code>）；传 <code>false</code> 会返回错误提示改用 <code>wait=true</code>。</td></tr>
         </table></div>
         <p>限制：单次最多 16 个任务；全局同时运行的子 Agent 最多 8 个；嵌套深度上限 3 层。返回结构：</p>
@@ -526,13 +535,13 @@ data: [DONE]</code></pre></div>
 
       <div class="tool" id="tool-ask-user">
         <h3>ask_user</h3>
-        <p>向用户提问并等待回答，适用于需要用户确认或补充信息的场景（仅在流式主对话中可用）。</p>
+        <p>向用户提问并等待回答（最多 300 秒），适用于需要用户确认或补充信息的场景（仅在流式主对话中可用）；用户可点击卡片右上角「×」关闭并放弃回答。</p>
         <div class="table-wrap"><table>
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
           <tr><td><code>question</code></td><td><span class="tag required">必填</span></td><td>要向用户提出的问题。</td></tr>
           <tr><td><code>options</code></td><td><span class="tag optional">可选</span></td><td>选项字符串数组（去除首尾空白、忽略空项，用户也可以不选而手动输入）。</td></tr>
         </table></div>
-        <p>返回：<code>{ "ok": true, "answer": "用户回答" }</code>；超时或取消返回 <code>{ "ok": false, "cancelled": true, "error": "..." }</code>。交互流程见上文「ask_user 交互时序」。</p>
+        <p>返回：<code>{ "ok": true, "answer": "用户回答" }</code>；关闭卡片返回 <code>{ "ok": false, "cancelled": true, "error": "用户已取消回答" }</code>，超时返回 <code>{ "ok": false, "cancelled": true, "error": "等待用户回答超时" }</code>。交互流程见上文「ask_user 交互时序」。</p>
       </div>
     </section>
 
@@ -541,8 +550,8 @@ data: [DONE]</code></pre></div>
       <h2>限制与 llm-agent 线上服务的差异</h2>
       <ul>
         <li><strong>无鉴权</strong>：没有 llm-agent 线上页面的密码验证、会话 <code>X-Session-Id</code> 与 <code>/v1/auth/verify</code> 接口；接口仅供本机内嵌页面与本地脚本使用。</li>
-        <li><strong>工具集不同</strong>：用 <code>run_file</code>（.exe / .bat / .cmd / .py）替代线上版的 <code>run_command</code>，并新增同步 <code>sub_agent</code>；<code>read_file</code> / <code>write_file</code> 支持按行读取、局部替换、原文校验与自动备份。</li>
-        <li><strong>接口与线上版对齐</strong>：已实现 <code>/api/v1/models</code>、<code>/api/v1/models/{id}</code>、<code>/api/v1/chat/completions</code>（SSE 流式 / 非流式 JSON）、<code>/api/v1/ask_user/answer</code>、<code>/api/v1/log/view</code>、<code>/api/v1/log/clear</code>；<code>ask_user</code> id 为 64 位小写十六进制，SSE 首帧携带 <code>role</code>，上游返回 usage 时追加 usage 帧；调用日志不写文件，只保存在内存中（最多 100 条，重启清空）。</li>
+        <li><strong>工具集不同</strong>：用 <code>run_file</code>（.exe / .bat / .cmd / .py）替代线上版的 <code>run_command</code>，并新增同步 <code>sub_agent</code>；<code>read_file</code>（同样仅支持小于 512KB 的文件）/ <code>write_file</code> 支持按行读取、局部替换、原文校验与自动备份。</li>
+        <li><strong>接口与线上版对齐</strong>：已实现 <code>/api/v1/models</code>、<code>/api/v1/models/{id}</code>、<code>/api/v1/chat/completions</code>（SSE 流式 / 非流式 JSON）、<code>/api/v1/ask_user/answer</code>（含 <code>action: cancel</code>、409/410 语义）、<code>/api/v1/log/view</code>、<code>/api/v1/log/clear</code>；<code>ask_user</code> id 为 64 位小写十六进制，SSE 首帧携带 <code>role</code>，上游返回 usage 时追加 usage 帧；调用日志不写文件，只保存在内存中（最多 100 条，重启清空）；<code>models.json</code> 中 <code>supportsToolCall: false</code> 的模型会被跳过。</li>
         <li><strong>sub_agent 仅同步</strong>：不支持异步 <code>wait=false</code> 与完成通知（桌面版没有后台通知通道）。</li>
         <li><strong>run_file 范围</strong>：仅支持 <code>.exe / .bat / .cmd / .py</code>，没有 <code>timeout</code> 参数，输出按 8000 字符截断。</li>
         <li><strong>界面差异</strong>：页面不显示 Token 用量统计与推理耗时外的性能指标；模型自动切换、错误提示、提问卡片等交互与 llm-agent 页面保持一致。</li>

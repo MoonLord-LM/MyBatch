@@ -1,7 +1,9 @@
 @echo off
 chcp 65001 >nul
-setlocal enabledelayedexpansion
+setlocal disabledelayedexpansion
 set "script=%~0" & set "script_path=%~f0" & set "script_dir=%~dp0" & set "script_name=%~n0" & set "script_name_ext=%~nx0"
+set "param1=%~1" & set "param1_path=%~f1" & set "param1_dir=%~dp1" & set "param1_name=%~n1" & set "param1_ext=%~x1" & set "param1_name_ext=%~nx1"
+setlocal enabledelayedexpansion
 if /i "!cd!"=="!SystemRoot!\System32" ( cd /d "!script_dir!" )
 powershell -NoProfile -Command "Write-Host '[ !script_name_ext! ]' -ForegroundColor Cyan" && echo.
 
@@ -46,6 +48,8 @@ if !errorlevel! neq 0 (
 )
 
 
+
+set "input=!param1!"
 
 call :init
 goto :main_loop
@@ -268,14 +272,16 @@ exit /b 0
 
 
 :main_loop
-    echo 请输入视频链接或包含视频链接的 txt 文件路径
-    echo 支持站点：YouTube / AcFun / Bilibili / X.com
-    echo.
-    set /p "input="
-    if !errorlevel! neq 0 (
-        echo 无输入，退出脚本
+    if "!input!"=="" (
+        echo 请输入视频链接或包含视频链接的 txt 文件路径
+        echo 支持站点：YouTube / AcFun / Bilibili / X.com
         echo.
-        exit /b 0
+        set /p "input="
+        if !errorlevel! neq 0 (
+            echo 无输入，退出脚本
+            echo.
+            exit /b 0
+        )
     )
 
     REM 删除多余的引号
@@ -293,6 +299,7 @@ exit /b 0
         REM 如果不是文件路径，则校验 URL 并下载
         call :download_video "!input!"
     )
+    set "input="
 goto main_loop
 
 
