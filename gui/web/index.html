@@ -43,7 +43,7 @@
     .toolbar-actions .docs-link:hover:not(:disabled) { color: #2a5298; text-decoration: none; }
     .ask-queue {
       display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 840px;
-      flex: 0 0 auto; margin: 0 0 8px;
+      flex: 0 0 auto; margin: 0 auto 8px;
     }
     .ask-queue:empty { display: none; }
     .pending-queue {
@@ -247,13 +247,13 @@
     }
     .composer-row { position: relative; }
     .composer textarea {
-      display: block; width: 100%; min-height: 110px; max-height: 50vh; resize: vertical;
+      display: block; width: 100%; min-height: 132px; max-height: 50vh; resize: none;
       padding: 10px 62px 42px 14px; color: #1f2328; line-height: 1.55; background: transparent;
       border: 0; border-radius: 22px; outline: none;
     }
     .composer textarea:focus { border: 0; box-shadow: none; }
     .composer textarea::placeholder { color: #9aa1aa; }
-    .composer-hint { display: block; margin: 0 0 4px; color: #8c959f; font-size: 12px; text-align: center; }
+    .composer-hint { display: block; margin: 0 0 4px; color: #8c959f; font-size: 12px; line-height: 20px; text-align: center; }
     .send-button {
       position: absolute; right: 20px; bottom: 12px; display: flex;
       align-items: center; justify-content: center; width: 38px; height: 38px;
@@ -267,14 +267,14 @@
     .stop-button {
       position: absolute; right: 20px; bottom: 58px; display: flex;
       align-items: center; justify-content: center; width: 38px; height: 38px;
-      min-width: 38px; padding: 0; color: #fff; background: #d93025;
+      min-width: 38px; padding: 0; color: #fff; background: #d98a8a;
       border: 0; border-radius: 50%;
-      box-shadow: 0 6px 16px rgba(217, 48, 37, .30);
+      box-shadow: 0 6px 16px rgba(217, 138, 138, .32);
       transition: transform .15s, background .15s, box-shadow .15s;
     }
     .stop-button[hidden] { display: none; }
     .stop-button svg { width: 16px; height: 16px; }
-    .stop-button:hover { background: #b3261e; transform: translateY(-1px); box-shadow: 0 8px 18px rgba(179, 38, 30, .34); }
+    .stop-button:hover { background: #c97979; transform: translateY(-1px); box-shadow: 0 8px 18px rgba(201, 121, 121, .36); }
     .sr-only {
       position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
       overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -423,6 +423,12 @@
       stopEl.hidden = !sending;
 
       panelEl.setAttribute('aria-busy', sending ? 'true' : 'false');
+    }
+
+    function syncModel() {
+      if (window.chrome && window.chrome.webview) {
+        window.chrome.webview.postMessage({ type: 'model', value: modelEl.value || '' });
+      }
     }
 
     function modelLabel(model) {
@@ -754,9 +760,7 @@
           return;
         }
         expired = true;
-        stopCountdown();
-        setDisabled(true);
-        status.textContent = '已超时，问题已失效';
+        removeCard();
       }
       function removeCard() {
         stopCountdown();
@@ -781,10 +785,6 @@
       }
       async function submitAnswer(answer, chosen) {
         if (submitting || expired || closed) return;
-        if (!answer) {
-          status.textContent = '请输入内容';
-          return;
-        }
         submitting = true;
         setDisabled(true);
         if (chosen) chosen.classList.add('selected');
@@ -806,15 +806,13 @@
             throw requestError;
           }
           stopCountdown();
-          status.textContent = '已提交：' + answer;
+          status.textContent = answer ? '已提交：' + answer : '已提交';
           window.setTimeout(removeCard, 1500);
         } catch (error) {
           submitting = false;
           if (error && error.status === 410) {
             expired = true;
-            stopCountdown();
-            setDisabled(true);
-            status.textContent = '已超时，问题已失效';
+            removeCard();
             return;
           }
           setDisabled(false);
@@ -853,12 +851,7 @@
       controls.push(submit);
       form.addEventListener('submit', function (event) {
         event.preventDefault();
-        const value = input.value.trim();
-        if (!value) {
-          status.textContent = '请输入内容';
-          return;
-        }
-        submitAnswer(value, null);
+        submitAnswer(input.value.trim(), null);
       });
       form.appendChild(input);
       form.appendChild(submit);
@@ -1045,6 +1038,7 @@
         });
         if (!loaded.length) throw new Error('接口没有返回可用模型');
 
+        const requestedModel = new URLSearchParams(window.location.search).get('model') || '';
         const previous = modelEl.value;
         modelLoadFailed = false;
         models = loaded;
@@ -1054,7 +1048,8 @@
         });
         modelEl.value = models.some(function (model) { return model.id === previous; })
           ? previous
-          : models[0].id;
+          : (models.some(function (model) { return model.id === requestedModel; }) ? requestedModel : models[0].id);
+        syncModel();
         if (welcomeTitleEl) welcomeTitleEl.hidden = false;
         if (welcomeInfoEl) {
           welcomeInfoEl.textContent = '已加载 ' + models.length + ' 个模型，模型报错时会自动切换';
@@ -1106,6 +1101,15 @@
         if (text) parts.push(text);
       });
       return parts.join('\n\n');
+    }
+
+    function collectFinalReasoning(replyView) {
+      let reasoning = '';
+      replyView.steps.forEach(function (step) {
+        if (!step.content) return;
+        reasoning = step.reasoning && step.reasoning.text ? step.reasoning.text : '';
+      });
+      return reasoning;
     }
 
     function renderContentBlocks(replyView) {
@@ -1411,7 +1415,10 @@
       try {
         const result = await requestWithFallback(requestMessages, replyView, controller.signal);
         const answer = result.answer;
-        messages.push({ role: 'assistant', content: answer });
+        const assistantMessage = { role: 'assistant', content: answer };
+        const reasoningContent = collectFinalReasoning(replyView);
+        if (reasoningContent) assistantMessage.reasoning_content = reasoningContent;
+        messages.push(assistantMessage);
         conversationRecords.push({
           '用户输入': text,
           '模型名称': modelLabel(result.model),
@@ -1429,6 +1436,7 @@
         }
         closeProcessBlocks(replyView);
         modelEl.value = result.model.id;
+        syncModel();
       } catch (error) {
         if (messageSession !== sessionId) return;
         if (error && error.name === 'AbortError') {
@@ -1525,6 +1533,7 @@
     });
 
     reloadEl.addEventListener('click', loadModels);
+    modelEl.addEventListener('change', syncModel);
 
     async function copyConversation() {
       const text = JSON.stringify(conversationRecords, null, 2);
