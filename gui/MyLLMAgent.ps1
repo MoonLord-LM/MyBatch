@@ -1,8 +1,4 @@
-﻿# MyLLMAgent 本地 Agent（WebView2 界面）
-#     本地 HTTP 服务 + 工具执行 + WebView2 宿主；页面与接口协议对齐 llm-agent / llm-proxy
-#     配置：%USERPROFILE%\.codebuddy\models.json（agent.workingDirectory / agent.model 为默认工作目录与默认模型）
-#     覆盖：-ModelsJson / -WorkingDirectory / -Model 或环境变量 MYLLM_AGENT_MODELS_JSON / MYLLM_AGENT_WORKING_DIRECTORY / MYLLM_AGENT_MODEL
-#     运行：powershell -NoProfile -ExecutionPolicy Bypass -File "MyLLMAgent.ps1"
+﻿# MyLLMAgent 本地 Agent（WebView2 界面）；配置：%USERPROFILE%\.codebuddy\models.json；参数：-ModelsJson / -WorkingDirectory / -Model
 
 param(
     [string]$Model = '',
@@ -12,10 +8,8 @@ param(
 
 function Stop-MyLLMAgent {
     param($ErrorRecord)
-    Write-Host ''
     Write-Host "[ Error ] $($ErrorRecord.Exception.Message)"
     if ($ErrorRecord.InvocationInfo) { Write-Host "[ Error ] $($ErrorRecord.InvocationInfo.PositionMessage.Trim())" }
-    Write-Host ''
     pause
     exit 1
 }
@@ -50,7 +44,6 @@ try {
     [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
     Get-Culture > $null
     Get-UICulture > $null
-    [System.Console]::OutputEncoding = [System.Text.Encoding]::UTF8
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -59,8 +52,6 @@ public static class MyLLMAgentWin32API {
 }
 '@
     try { [void][MyLLMAgentWin32API]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { }
-    $scriptDirectory = $PSScriptRoot
-    try { [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12 } catch { }
     if (-not ('BoundedByteBuffer' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -68,13 +59,12 @@ using System.IO;
 using System.Threading.Tasks;
 public sealed class BoundedByteBuffer : MemoryStream {
     private readonly int _maxBytes;
-    public bool Truncated { get; private set; }
     public BoundedByteBuffer(int maxBytes) { _maxBytes = Math.Max(0, maxBytes); }
     public override void Write(byte[] buffer, int offset, int count) {
         if (count <= 0) { return; }
         int remaining = _maxBytes - (int)Length;
-        if (remaining <= 0) { Truncated = true; return; }
-        if (count > remaining) { count = remaining; Truncated = true; }
+        if (remaining <= 0) { return; }
+        if (count > remaining) { count = remaining; }
         base.Write(buffer, offset, count);
     }
     public override Task WriteAsync(byte[] buffer, int offset, int count, System.Threading.CancellationToken cancellationToken) {
@@ -85,8 +75,8 @@ public sealed class BoundedByteBuffer : MemoryStream {
 '@
     }
 
-    $userProfileDir = [System.Environment]::GetFolderPath([System.Environment+SpecialFolder]::UserProfile)
-    $defaultModelsJson = [System.IO.Path]::Combine($userProfileDir, '.codebuddy', 'models.json')
+    $scriptDirectory = $PSScriptRoot
+    $defaultModelsJson = [System.IO.Path]::Combine([System.Environment]::GetFolderPath('UserProfile'), '.codebuddy', 'models.json')
     $script:modelsJsonPath = Use-TextValue $ModelsJson (Use-TextValue $env:MYLLM_AGENT_MODELS_JSON $defaultModelsJson)
 
     $configFile = @{ workingDirectory = ''; model = '' }
@@ -132,257 +122,94 @@ function Resolve-AgentPath {
     try { return [System.IO.Path]::GetFullPath($text) } catch { return $text }
 }
 
-function Resolve-AgentCommandPath {
-    param([string]$Path, [string]$BaseDirectory)
-    $resolved = Resolve-AgentPath $Path $BaseDirectory
-    if ([System.IO.File]::Exists($resolved)) { return $resolved }
-    $name = if ($Path) { $Path.Trim().Trim('"') } else { '' }
-    if ($name.Length -gt 0 -and $name -notmatch '[\\/]') {
-        foreach ($dirText in ([string]$env:PATH).Split(';')) {
-            $cleanDir = $dirText.Trim().Trim('"')
-            if ($cleanDir.Length -eq 0) { continue }
-            foreach ($extensionText in @('', '.exe', '.bat', '.cmd', '.py')) {
-                $candidate = [System.IO.Path]::Combine($cleanDir, $name + $extensionText)
-                if ([System.IO.File]::Exists($candidate)) { return $candidate }
-            }
-        }
-    }
-    return $resolved
-}
-
-function ConvertTo-AgentPositiveInt {
-    param($Value, [string]$Name, [int]$DefaultValue = 0)
-    if ($null -eq $Value -or ($Value -is [string] -and $Value.Trim().Length -eq 0)) { return @{ ok = $true; value = $DefaultValue } }
-    $text = ([string]$Value).Trim()
-    $parsed = 0
-    if (-not [int]::TryParse($text, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsed) -or $parsed -le 0) {
-        return @{ ok = $false; error = "参数 $Name 必须是大于 0 的整数，当前值: $text" }
-    }
-    return @{ ok = $true; value = $parsed }
-}
-
-function Get-AgentPreviewText {
-    param([string]$Text, [int]$MaxLength = 600)
-    if ($null -eq $Text) { return '' }
-    if ($Text.Length -le $MaxLength) { return $Text }
-    return $Text.Substring(0, [Math]::Max(1, $MaxLength)) + "`n...[已截断]"
-}
-
 function Limit-AgentText {
     param([string]$Text, [int]$MaxLength)
     if ($null -eq $Text -or $Text.Length -le $MaxLength) { return $Text }
     $cut = [Math]::Max(0, $MaxLength)
-    if ($cut -gt 0 -and [char]::IsLowSurrogate($Text[$cut])) { $cut-- }
+    if ($cut -gt 0 -and $cut -lt $Text.Length -and [char]::IsLowSurrogate($Text[$cut])) { $cut-- }
     return $Text.Substring(0, $cut)
-}
-
-function Get-AgentFileEncoding {
-    param([byte[]]$Bytes)
-    $info = @{ Encoding = [System.Text.UTF8Encoding]::new($false); Name = 'utf-8'; HasBom = $false; IsBinary = $false }
-    if ($null -eq $Bytes -or $Bytes.Length -eq 0) { return $info }
-    $b = $Bytes
-    $n = $Bytes.Length
-    if ($n -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { $info.Encoding = [System.Text.UTF8Encoding]::new($true); $info.HasBom = $true; return $info }
-    if ($n -ge 4 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE -and $b[2] -eq 0 -and $b[3] -eq 0) { $info.Encoding = [System.Text.UTF32Encoding]::new($false, $true); $info.Name = 'utf-32le'; $info.HasBom = $true; return $info }
-    if ($n -ge 4 -and $b[0] -eq 0 -and $b[1] -eq 0 -and $b[2] -eq 0xFE -and $b[3] -eq 0xFF) { $info.Encoding = [System.Text.UTF32Encoding]::new($true, $true); $info.Name = 'utf-32be'; $info.HasBom = $true; return $info }
-    if ($n -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { $info.Encoding = [System.Text.UnicodeEncoding]::new($false, $true); $info.Name = 'utf-16le'; $info.HasBom = $true; return $info }
-    if ($n -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { $info.Encoding = [System.Text.UnicodeEncoding]::new($true, $true); $info.Name = 'utf-16be'; $info.HasBom = $true; return $info }
-    for ($index = 0; $index -lt [Math]::Min($n, 8192); $index++) {
-        if ($b[$index] -eq 0) { $info.IsBinary = $true; return $info }
-    }
-    try { [void][System.Text.UTF8Encoding]::new($false, $true).GetString($Bytes); return $info } catch { }
-    $info.Encoding = [System.Text.Encoding]::Default
-    $info.Name = if ($info.Encoding.CodePage -eq 936) { 'gbk' } else { $info.Encoding.WebName }
-    return $info
 }
 
 function Read-AgentTextFile {
     param([string]$Path)
     $bytes = [System.IO.File]::ReadAllBytes($Path)
-    $info = Get-AgentFileEncoding $bytes
-    $text = ''
-    if (-not $info.IsBinary) {
-        $text = $info.Encoding.GetString($bytes)
-        if ($text.Length -gt 0 -and $text[0] -eq [char]0xFEFF) { $text = $text.Substring(1) }
+    $encoding = [System.Text.UTF8Encoding]::new($false)
+    $offset = 0
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+        $encoding = [System.Text.UTF8Encoding]::new($true); $offset = 3
+    } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) {
+        $encoding = [System.Text.UnicodeEncoding]::new($false, $true); $offset = 2
+    } elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFE -and $bytes[1] -eq 0xFF) {
+        $encoding = [System.Text.UnicodeEncoding]::new($true, $true); $offset = 2
+    } else {
+        for ($index = $offset; $index -lt [Math]::Min($bytes.Length, 8192); $index++) {
+            if ($bytes[$index] -eq 0) { return @{ Binary = $true; Encoding = $encoding; Text = '' } }
+        }
     }
-    return @{ Info = $info; Text = $text }
-}
-
-function Split-AgentTextLines {
-    param([string]$Text)
-    $value = if ($null -eq $Text) { '' } else { $Text }
-    $newline = if ($value.Contains("`r`n")) { "`r`n" } elseif ($value.Contains("`n")) { "`n" } elseif ($value.Contains("`r")) { "`r" } else { "`r`n" }
-    $normalized = $value.Replace("`r`n", "`n").Replace("`r", "`n")
-    $trailingNewline = $normalized.EndsWith("`n")
-    if ($trailingNewline) { $normalized = $normalized.Substring(0, $normalized.Length - 1) }
-    $lines = @()
-    if ($value.Length -gt 0) {
-        if ($normalized.Length -eq 0) { $lines = @('') } else { $lines = @($normalized.Split("`n")) }
-    }
-    return @{ Lines = [string[]]$lines; TrailingNewline = $trailingNewline; Newline = $newline }
+    $text = $encoding.GetString($bytes, $offset, $bytes.Length - $offset)
+    return @{ Binary = $false; Encoding = $encoding; Text = $text.Replace("`r`n", "`n").Replace("`r", "`n") }
 }
 
 function Read-File-Tool {
     param($Arguments, [hashtable]$Config)
     $rawPath = [string]$Arguments['path']
     if ([string]::IsNullOrWhiteSpace($rawPath)) { return [ordered]@{ ok = $false; error = '缺少必填参数: path' } }
-    $resolvedPath = Resolve-AgentPath $rawPath ([string]$Config['workingDirectory'])
-    if ([System.IO.Directory]::Exists($resolvedPath)) { return [ordered]@{ ok = $false; path = $resolvedPath; error = '目标是目录，不是文件' } }
-    if (-not [System.IO.File]::Exists($resolvedPath)) { return [ordered]@{ ok = $false; path = $resolvedPath; error = "文件不存在: $resolvedPath" } }
-    $startResult = ConvertTo-AgentPositiveInt $Arguments['start_line'] 'start_line' 1
-    if (-not $startResult.ok) { return [ordered]@{ ok = $false; path = $resolvedPath; error = [string]$startResult.error } }
-    $startLine = [int]$startResult.value
-    $endResult = ConvertTo-AgentPositiveInt $Arguments['end_line'] 'end_line' 0
-    if (-not $endResult.ok) { return [ordered]@{ ok = $false; path = $resolvedPath; error = [string]$endResult.error } }
-    $endLine = [int]$endResult.value
-    if ($endLine -gt 0 -and $endLine -lt $startLine) { return [ordered]@{ ok = $false; path = $resolvedPath; error = "end_line ($endLine) 不能小于 start_line ($startLine)" } }
-    $maxResult = ConvertTo-AgentPositiveInt $Arguments['max_chars'] 'max_chars' 50000
-    if (-not $maxResult.ok) { return [ordered]@{ ok = $false; path = $resolvedPath; error = [string]$maxResult.error } }
-    $maxChars = [Math]::Min([int]$maxResult.value, 50000)
-    $fileInfo = [System.IO.FileInfo]::new($resolvedPath)
+    $path = Resolve-AgentPath $rawPath ([string]$Config['workingDirectory'])
+    if ([System.IO.Directory]::Exists($path)) { return [ordered]@{ ok = $false; path = $path; error = '目标是目录，不是文件' } }
+    if (-not [System.IO.File]::Exists($path)) { return [ordered]@{ ok = $false; path = $path; error = '文件不存在' } }
+    $fileInfo = [System.IO.FileInfo]::new($path)
+    $modifiedTime = $fileInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
     if ($fileInfo.Length -ge 524288) {
-        return [ordered]@{ ok = $false; path = $resolvedPath; size_bytes = [int64]$fileInfo.Length; error = "文件过大（$($fileInfo.Length) 字节），仅支持读取小于 512KB 的文件" }
+        return [ordered]@{ ok = $false; path = $path; size_bytes = [int64]$fileInfo.Length; error = "文件过大（$($fileInfo.Length) 字节），仅支持读取小于 512KB 的文件" }
     }
-    $modifiedTimeText = $fileInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
-    $fileData = Read-AgentTextFile $resolvedPath
-    $encodingInfo = $fileData.Info
-    if ($encodingInfo.IsBinary) {
-        return [ordered]@{
-            ok = $false; path = $resolvedPath; size_bytes = [int64]$fileInfo.Length; modified_time = $modifiedTimeText
-            encoding = [string]$encodingInfo.Name; has_bom = [bool]$encodingInfo.HasBom; is_binary = $true; error = '目标是二进制文件，不支持按文本读取'
-        }
+    $fileData = Read-AgentTextFile $path
+    if ($fileData.Binary) {
+        return [ordered]@{ ok = $false; path = $path; size_bytes = [int64]$fileInfo.Length; modified_time = $modifiedTime; is_binary = $true; error = '目标是二进制文件，不支持按文本读取' }
     }
-    $allLines = @((Split-AgentTextLines ([string]$fileData.Text)).Lines)
-    $totalLines = $allLines.Count
-    $selectedLines = @()
-    if ($totalLines -ge $startLine) {
-        $lastLine = if ($endLine -gt 0) { [Math]::Min($endLine, $totalLines) } else { $totalLines }
-        $selectedLines = @($allLines[($startLine - 1)..($lastLine - 1)])
-    }
-    $contentText = $selectedLines -join "`n"
-    $truncated = $false
-    if ($contentText.Length -gt $maxChars) {
-        $contentText = Limit-AgentText $contentText $maxChars
-        $truncated = $true
-    }
-    $returnedLines = $selectedLines.Count
-    $actualEndLine = if ($returnedLines -gt 0) { $startLine + $returnedLines - 1 } else { 0 }
-    return [ordered]@{
-        ok = $true; path = $resolvedPath; size_bytes = [int64]$fileInfo.Length; modified_time = $modifiedTimeText
-        encoding = [string]$encodingInfo.Name; has_bom = [bool]$encodingInfo.HasBom; total_lines = $totalLines
-        start_line = $startLine; end_line = $actualEndLine; returned_lines = $returnedLines; truncated = $truncated; content = $contentText
-    }
+    return [ordered]@{ ok = $true; path = $path; size_bytes = [int64]$fileInfo.Length; modified_time = $modifiedTime; content = $fileData.Text }
 }
 
 function New-AgentFileBackup {
     param([string]$Path)
-    if ([string]::IsNullOrWhiteSpace($Path) -or -not [System.IO.File]::Exists($Path)) { return @{ ok = $true; backup = $null; error = '' } }
-    try {
-        $backupDir = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'my-llm-agent-backups')
-        if (-not [System.IO.Directory]::Exists($backupDir)) { [void][System.IO.Directory]::CreateDirectory($backupDir) }
-        $fileExtension = [System.IO.Path]::GetExtension($Path)
-        $backupName = [DateTime]::Now.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N')
-        if ($fileExtension) { $backupName += $fileExtension }
-        $backupPath = [System.IO.Path]::Combine($backupDir, $backupName)
-        [System.IO.File]::Copy($Path, $backupPath, $false)
-        return @{ ok = $true; backup = $backupPath; error = '' }
-    } catch {
-        return @{ ok = $false; backup = $null; error = '备份失败，未写入文件' }
-    }
+    $backupDir = [System.IO.Path]::Combine([System.IO.Path]::GetTempPath(), 'my-llm-agent-backups')
+    if (-not [System.IO.Directory]::Exists($backupDir)) { [void][System.IO.Directory]::CreateDirectory($backupDir) }
+    $backupName = [DateTime]::Now.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + [System.IO.Path]::GetExtension($Path)
+    $backupPath = [System.IO.Path]::Combine($backupDir, $backupName)
+    [System.IO.File]::Copy($Path, $backupPath, $false)
+    return $backupPath
 }
 
 function Write-File-Tool {
     param($Arguments, [hashtable]$Config)
     $rawPath = [string]$Arguments['path']
-    if ([string]::IsNullOrWhiteSpace($rawPath)) { return [ordered]@{ ok = $false; modified = $false; error = '缺少必填参数: path' } }
-    if (-not $Arguments.ContainsKey('content') -or $null -eq $Arguments['content']) { return [ordered]@{ ok = $false; modified = $false; error = '缺少必填参数: content' } }
+    if ([string]::IsNullOrWhiteSpace($rawPath)) { return [ordered]@{ ok = $false; error = '缺少必填参数: path' } }
+    if (-not $Arguments.ContainsKey('content') -or $null -eq $Arguments['content']) { return [ordered]@{ ok = $false; error = '缺少必填参数: content' } }
     $contentText = [string]$Arguments['content']
-    $resolvedPath = Resolve-AgentPath $rawPath ([string]$Config['workingDirectory'])
-    if ([System.IO.Directory]::Exists($resolvedPath)) { return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; error = '目标是目录，不能写入文件' } }
-    $fileExisted = [System.IO.File]::Exists($resolvedPath)
-    $encoding = [System.Text.UTF8Encoding]::new($false); $encodingName = 'utf-8'; $hasBom = $false; $oldText = ''
+    $path = Resolve-AgentPath $rawPath ([string]$Config['workingDirectory'])
+    if ([System.IO.Directory]::Exists($path)) { return [ordered]@{ ok = $false; path = $path; error = '目标是目录，不能写入文件' } }
+    $fileExisted = [System.IO.File]::Exists($path)
+    $encoding = [System.Text.UTF8Encoding]::new($false)
     if ($fileExisted) {
-        $oldData = Read-AgentTextFile $resolvedPath
-        if ($oldData.Info.IsBinary) { return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; error = '目标是二进制文件，不支持文本写入' } }
-        $encoding = $oldData.Info.Encoding; $encodingName = [string]$oldData.Info.Name; $hasBom = [bool]$oldData.Info.HasBom; $oldText = [string]$oldData.Text
+        $oldData = Read-AgentTextFile $path
+        if ($oldData.Binary) { return [ordered]@{ ok = $false; path = $path; error = '目标是二进制文件，不支持文本写入' } }
+        $encoding = $oldData.Encoding
     }
-    $oldDetail = Split-AgentTextLines $oldText; $oldLines = @($oldDetail.Lines); $oldCount = $oldLines.Count
-    $rawStartLine = $Arguments['start_line']
-    $hasStartLine = ($null -ne $rawStartLine -and -not ($rawStartLine -is [string] -and $rawStartLine.Trim().Length -eq 0))
-    $hasOriginal = ($Arguments.ContainsKey('original_content') -and $null -ne $Arguments['original_content'])
-    $parentDir = [System.IO.Path]::GetDirectoryName($resolvedPath)
-
-    if (-not $hasStartLine) {
-        if ($hasOriginal) {
-            $expectedLines = @((Split-AgentTextLines ([string]$Arguments['original_content'])).Lines)
-            $oldJoined = $oldLines -join "`n"; $expectedJoined = $expectedLines -join "`n"
-            if ($oldJoined -cne $expectedJoined) {
-                return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; validation_failed = $true; error = '原始内容校验失败，文件未修改'; expected_lines = $expectedLines.Count; actual_total_lines = $oldCount; actual_preview = Get-AgentPreviewText $oldJoined 600 }
-            }
-        }
+    $backupPath = $null
+    if ($fileExisted) {
+        try { $backupPath = New-AgentFileBackup $path } catch { return [ordered]@{ ok = $false; path = $path; error = '备份失败，未写入文件' } }
+    }
+    try {
+        $parentDir = [System.IO.Path]::GetDirectoryName($path)
         if ($parentDir -and -not [System.IO.Directory]::Exists($parentDir)) { [void][System.IO.Directory]::CreateDirectory($parentDir) }
-        $backupPath = $null
-        if ($fileExisted) {
-            $backupResult = New-AgentFileBackup $resolvedPath
-            if (-not $backupResult.ok) { return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; error = [string]$backupResult.error } }
-            $backupPath = $backupResult.backup
-        }
-        [System.IO.File]::WriteAllText($resolvedPath, $contentText, $encoding)
-        $writtenInfo = [System.IO.FileInfo]::new($resolvedPath)
-        return [ordered]@{
-            ok = $true; modified = $true; path = $resolvedPath; created = (-not $fileExisted); action = $(if ($fileExisted) { 'overwrite' } else { 'create' }); backup = $backupPath
-            size_bytes = [int64]$writtenInfo.Length; modified_time = $writtenInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'); total_lines = @((Split-AgentTextLines $contentText).Lines).Count
-            encoding = $encodingName; has_bom = $hasBom
-        }
+        [System.IO.File]::WriteAllText($path, $contentText, $encoding)
+    } catch {
+        return [ordered]@{ ok = $false; path = $path; error = '文件写入失败: ' + $_.Exception.Message }
     }
-
-    if (-not $fileExisted) { return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; error = '文件不存在，无法按行替换；新建文件请省略 start_line' } }
-    $startResult = ConvertTo-AgentPositiveInt $rawStartLine 'start_line' 0
-    if (-not $startResult.ok) { return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; error = [string]$startResult.error } }
-    $startLine = [int]$startResult.value; $startIndex = $startLine - 1
-    $originalText = if ($hasOriginal) { [string]$Arguments['original_content'] } else { '' }
-    $isInsert = ($originalText.Length -eq 0); $removeCount = 0
-    if ($isInsert) {
-        if ($startIndex -lt 0 -or $startIndex -gt $oldCount) { return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; error = "start_line ($startLine) 超出范围，文件共 $oldCount 行，插入位置允许 1..$($oldCount + 1)" } }
-    } else {
-        $blockLines = @((Split-AgentTextLines $originalText).Lines); $blockCount = $blockLines.Count
-        if ($startIndex -lt 0 -or ($startIndex + $blockCount) -gt $oldCount) {
-            $previewText = if ($startIndex -ge 0 -and $startIndex -lt $oldCount) { $oldLines[$startIndex..($oldCount - 1)] -join "`n" } else { '' }
-            return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; validation_failed = $true; error = "原始内容校验失败，文件未修改：起始行 $startLine 与原始内容行数 $blockCount 超出文件总行数 $oldCount"; actual_total_lines = $oldCount; actual_preview = Get-AgentPreviewText $previewText 600 }
-        }
-        for ($lineOffset = 0; $lineOffset -lt $blockCount; $lineOffset++) {
-            $expectedLine = [string]$blockLines[$lineOffset]; $actualLine = [string]$oldLines[$startIndex + $lineOffset]
-            if (-not [string]::Equals($actualLine, $expectedLine, [System.StringComparison]::Ordinal)) {
-                $endIndex = [Math]::Min($oldCount - 1, $startIndex + $blockCount - 1)
-                $previewText = $oldLines[$startIndex..$endIndex] -join "`n"; $mismatchLine = $startLine + $lineOffset
-                return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; validation_failed = $true; mismatch_line = $mismatchLine; error = "原始内容校验失败，文件未修改：第 $mismatchLine 行不匹配（期望: $(Get-AgentPreviewText $expectedLine 120) ；实际: $(Get-AgentPreviewText $actualLine 120)）"; expected_lines = $blockCount; actual_total_lines = $oldCount; actual_preview = Get-AgentPreviewText $previewText 600 }
-            }
-        }
-        $removeCount = $blockCount
-    }
-    $contentDetail = Split-AgentTextLines $contentText; $newContentLines = @($contentDetail.Lines)
-    $beforeLines = if ($startIndex -gt 0) { @($oldLines[0..($startIndex - 1)]) } else { @() }
-    $afterIndex = $startIndex + $removeCount
-    $afterLines = if ($afterIndex -lt $oldCount) { @($oldLines[$afterIndex..($oldCount - 1)]) } else { @() }
-    $newLines = @($beforeLines) + @($newContentLines) + @($afterLines)
-    $oldTrailing = [bool]$oldDetail.TrailingNewline; $contentTrailing = [bool]$contentDetail.TrailingNewline; $newTrailing = $oldTrailing
-    if (($startIndex + $removeCount) -ge $oldCount) {
-        if ($newContentLines.Count -eq 0) { $newTrailing = $oldTrailing }
-        elseif ($isInsert) { $newTrailing = $contentTrailing }
-        else { $newTrailing = ($oldTrailing -or $contentTrailing) }
-    }
-    $newlineText = [string]$oldDetail.Newline
-    $newText = if ($newLines.Count -gt 0) { ($newLines -join $newlineText) + $(if ($newTrailing) { $newlineText } else { '' }) } else { '' }
-    if ($parentDir -and -not [System.IO.Directory]::Exists($parentDir)) { [void][System.IO.Directory]::CreateDirectory($parentDir) }
-    $backupResult = New-AgentFileBackup $resolvedPath
-    if (-not $backupResult.ok) { return [ordered]@{ ok = $false; modified = $false; path = $resolvedPath; error = [string]$backupResult.error } }
-    [System.IO.File]::WriteAllText($resolvedPath, $newText, $encoding)
-    $writtenInfo = [System.IO.FileInfo]::new($resolvedPath)
+    $writtenInfo = [System.IO.FileInfo]::new($path)
     return [ordered]@{
-        ok = $true; modified = $true; path = $resolvedPath; created = $false; action = $(if ($isInsert) { 'insert' } else { 'replace' }); backup = $backupResult.backup
-        start_line = $startLine; replaced_lines = $removeCount; inserted_lines = $newContentLines.Count
-        size_bytes = [int64]$writtenInfo.Length; modified_time = $writtenInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'); total_lines = @((Split-AgentTextLines $newText).Lines).Count
-        encoding = $encodingName; has_bom = $hasBom
+        ok = $true; path = $path; created = (-not $fileExisted); backup = $backupPath
+        size_bytes = [int64]$writtenInfo.Length; modified_time = $writtenInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
+        total_lines = $(if ($contentText.Length -eq 0) { 0 } else { @($contentText.Split("`n")).Count })
     }
 }
 
@@ -411,13 +238,35 @@ function Invoke-RunFile-Tool {
     param($Arguments, [hashtable]$Config)
     $rawPath = [string]$Arguments['path']
     if ([string]::IsNullOrWhiteSpace($rawPath)) { return [ordered]@{ ok = $false; error = '缺少必填参数: path' } }
-    $resolvedPath = Resolve-AgentCommandPath $rawPath ([string]$Config['workingDirectory'])
+    $workDir = [string]$Config['workingDirectory']
+    $resolvedPath = Resolve-AgentPath $rawPath $workDir
+    if (-not [System.IO.File]::Exists($resolvedPath) -and $rawPath -notmatch '[\\/]') {
+        foreach ($dirText in ([string]$env:PATH).Split(';')) {
+            $cleanDir = $dirText.Trim().Trim('"')
+            if ($cleanDir.Length -eq 0) { continue }
+            foreach ($extensionText in @('', '.exe', '.bat', '.cmd', '.py')) {
+                $candidate = [System.IO.Path]::Combine($cleanDir, $rawPath.Trim() + $extensionText)
+                if ([System.IO.File]::Exists($candidate)) { $resolvedPath = $candidate; break }
+            }
+            if ([System.IO.File]::Exists($resolvedPath)) { break }
+        }
+    }
     if (-not [System.IO.File]::Exists($resolvedPath)) { return [ordered]@{ ok = $false; path = $resolvedPath; error = "文件不存在: $resolvedPath" } }
     $extension = [System.IO.Path]::GetExtension($resolvedPath).ToLowerInvariant()
-    if (@('.exe', '.bat', '.cmd', '.py') -notcontains $extension) { return [ordered]@{ ok = $false; path = $resolvedPath; error = "不支持的文件类型: $extension（仅支持 .exe / .bat / .cmd / .py）" } }
+    if (@('.exe', '.bat', '.cmd', '.py') -notcontains $extension) {
+        return [ordered]@{ ok = $false; path = $resolvedPath; error = "不支持的文件类型: $extension（仅支持 .exe / .bat / .cmd / .py）" }
+    }
+    $timeout = 60
+    $rawTimeout = $Arguments['timeout']
+    if ($null -ne $rawTimeout -and -not ($rawTimeout -is [string] -and $rawTimeout.Trim().Length -eq 0)) {
+        $parsedTimeout = 0
+        if (-not [int]::TryParse(([string]$rawTimeout).Trim(), [ref]$parsedTimeout) -or $parsedTimeout -lt 1 -or $parsedTimeout -gt 3600) {
+            return [ordered]@{ ok = $false; path = $resolvedPath; error = 'timeout 必须是 1-3600 的整数' }
+        }
+        $timeout = $parsedTimeout
+    }
     $argumentText = if ($null -ne $Arguments['arguments']) { [string]$Arguments['arguments'] } else { '' }
     $argumentSuffix = if ($argumentText.Length -gt 0) { ' ' + $argumentText } else { '' }
-    $workDir = [string]$Config['workingDirectory']
     if ([string]::IsNullOrWhiteSpace($workDir) -or -not [System.IO.Directory]::Exists($workDir)) { $workDir = [System.IO.Path]::GetDirectoryName($resolvedPath) }
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
     $startInfo.UseShellExecute = $false; $startInfo.CreateNoWindow = $true; $startInfo.WorkingDirectory = $workDir
@@ -425,9 +274,8 @@ function Invoke-RunFile-Tool {
     if ($extension -eq '.exe') {
         $startInfo.FileName = $resolvedPath; $startInfo.Arguments = $argumentText
     } elseif ($extension -eq '.py') {
-        $pythonExe = Resolve-AgentCommandPath 'python.exe' $workDir
-        if (-not [System.IO.File]::Exists($pythonExe)) { $pythonExe = 'C:\Program Files\Python310\python.exe' }
-        if (-not [System.IO.File]::Exists($pythonExe)) { return [ordered]@{ ok = $false; path = $resolvedPath; error = '未找到 python.exe，无法执行 .py 脚本' } }
+        $pythonExe = (Get-Command python.exe -ErrorAction SilentlyContinue).Source
+        if (-not $pythonExe) { $pythonExe = 'python.exe' }
         $startInfo.FileName = $pythonExe; $startInfo.Arguments = '-X utf8 "' + $resolvedPath + '"' + $argumentSuffix
         $startInfo.EnvironmentVariables['PYTHONUTF8'] = '1'; $startInfo.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
     } else {
@@ -455,22 +303,24 @@ function Invoke-RunFile-Tool {
         try { $process.StandardInput.Close() } catch { }
         $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($stdoutStream)
         $stderrTask = $process.StandardError.BaseStream.CopyToAsync($stderrStream)
-        $process.WaitForExit()
-        [void]$stdoutTask.Wait(5000)
-        [void]$stderrTask.Wait(5000)
+        $timedOut = $false
+        if (-not $process.WaitForExit($timeout * 1000)) {
+            $timedOut = $true
+            Stop-AgentProcessTree $process
+            [void]$process.WaitForExit(3000)
+        }
+        [void]$stdoutTask.Wait(3000)
+        [void]$stderrTask.Wait(3000)
         $exitCode = $null
-        try { $exitCode = $process.ExitCode } catch { }
+        if ($timedOut) { $exitCode = -1 } else { try { $exitCode = $process.ExitCode } catch { } }
         $stopwatch.Stop()
-        $stdoutRaw = ConvertFrom-AgentProcessBytes $stdoutStream.ToArray()
-        $stderrRaw = ConvertFrom-AgentProcessBytes $stderrStream.ToArray()
-        $stdoutTruncated = [bool]$stdoutStream.Truncated -or ($stdoutRaw.Length -gt 8000)
-        $stderrTruncated = [bool]$stderrStream.Truncated -or ($stderrRaw.Length -gt 8000)
-        return [ordered]@{
-            ok = ($exitCode -eq 0); path = $resolvedPath; arguments = $argumentText; exit_code = $exitCode
-            stdout = (Limit-AgentText $stdoutRaw 8000); stderr = (Limit-AgentText $stderrRaw 8000)
-            stdout_truncated = $stdoutTruncated; stderr_truncated = $stderrTruncated
+        $result = [ordered]@{
+            ok = ((-not $timedOut) -and $exitCode -eq 0); path = $resolvedPath; arguments = $argumentText; exit_code = $exitCode; timed_out = $timedOut
+            stdout = (Limit-AgentText (ConvertFrom-AgentProcessBytes $stdoutStream.ToArray()) 8000); stderr = (Limit-AgentText (ConvertFrom-AgentProcessBytes $stderrStream.ToArray()) 8000)
             duration_ms = [int64]$stopwatch.ElapsedMilliseconds; working_directory = $workDir
         }
+        if ($timedOut) { $result['error'] = "执行超时（$timeout 秒），进程已终止" }
+        return $result
     } finally {
         if ($trackedKey) { try { $script:agentProcessTracker.Remove($trackedKey) } catch { } }
         if ($null -ne $process) { $process.Dispose() }
@@ -537,29 +387,26 @@ function Get-AgentHttpError {
             } catch { }
             if ([string]::IsNullOrWhiteSpace($message)) { $message = $WebException.Message }
             $result.error = "HTTP $($result.statusCode): $message"
-        } catch {
-            $result.error = $WebException.Message
-        }
-    } elseif ($WebException.Status -eq [System.Net.WebExceptionStatus]::Timeout) {
-        $result.error = '请求超时'
-    } else {
-        $result.error = '网络请求失败: ' + $WebException.Message
-    }
+        } catch { $result.error = $WebException.Message }
+    } elseif ($WebException.Status -eq [System.Net.WebExceptionStatus]::Timeout) { $result.error = '请求超时' }
+    else { $result.error = '网络请求失败: ' + $WebException.Message }
     return $result
 }
 
 function Invoke-AgentModelHttp {
-    param([string]$Url, [string]$ApiKey, [string]$BodyText, [bool]$Stream, $EventQueue = $null)
-    $result = @{ ok = $false; statusCode = 0; content = ''; reasoning = ''; tool_calls = @(); model = ''; usagePrompt = 0; usageCompletion = 0; usageTotal = 0; streamed = $false; responseBody = ''; error = '' }
-    $request = $null
+    param([string]$Url, [string]$ApiKey, [string]$BodyText, $EventQueue = $null)
+    $result = [ordered]@{
+        ok = $false; statusCode = 0; content = ''; reasoning = ''; tool_calls = @(); model = ''
+        usagePrompt = 0; usageCompletion = 0; usageTotal = 0; responseBody = ''; error = ''
+    }
     $response = $null
     $trackedKey = ''
-    $textBuilder = [System.Text.StringBuilder]::new()
-    $reasoningBuilder = [System.Text.StringBuilder]::new()
+    $text = [System.Text.StringBuilder]::new()
+    $reasoning = [System.Text.StringBuilder]::new()
     try {
         $request = [System.Net.HttpWebRequest]::Create($Url)
         $request.Method = 'POST'
-        $request.Accept = if ($Stream) { 'text/event-stream, application/json' } else { 'application/json' }
+        $request.Accept = 'text/event-stream'
         $request.UserAgent = 'MyLLMAgent/1.0'
         $request.Timeout = [System.Threading.Timeout]::Infinite
         $request.ReadWriteTimeout = [System.Threading.Timeout]::Infinite
@@ -577,13 +424,15 @@ function Invoke-AgentModelHttp {
         try { $contentType = [string]$response.ContentType } catch { }
         $reader = [System.IO.StreamReader]::new($response.GetResponseStream(), [System.Text.Encoding]::UTF8, $true)
         try {
-            if (-not ($Stream -and $contentType -match '(?i)text/event-stream')) {
-                $result.responseBody = $reader.ReadToEnd()
-                $result.ok = $true
+            if ($contentType -notmatch '(?i)text/event-stream') {
+                $rawBody = $reader.ReadToEnd()
+                $result.error = '模型服务未返回 SSE 流'
+                try {
+                    $json = $rawBody | ConvertFrom-Json
+                    if ($null -ne $json.error) { $result.error = Get-AgentErrorText $json.error $result.error; $result.responseBody = $rawBody }
+                } catch { }
                 return $result
             }
-            $result.ok = $true
-            $result.streamed = $true
             $toolEntries = @{}
             while ($true) {
                 $line = $reader.ReadLine()
@@ -593,17 +442,9 @@ function Invoke-AgentModelHttp {
                 $dataText = $trimmedLine.Substring(5).Trim()
                 if ($dataText.Length -eq 0) { continue }
                 if ($dataText -eq '[DONE]') { break }
-                try { $chunk = $dataText | ConvertFrom-Json } catch {
-                    $result.ok = $false
-                    $result.error = '模型返回内容解析失败'
-                    break
-                }
+                try { $chunk = $dataText | ConvertFrom-Json } catch { $result.error = '模型返回内容解析失败'; return $result }
                 if ($null -eq $chunk) { continue }
-                if ($null -ne $chunk.error) {
-                    $result.ok = $false
-                    $result.error = Get-AgentErrorText $chunk.error '流式响应返回错误'
-                    break
-                }
+                if ($null -ne $chunk.error) { $result.error = Get-AgentErrorText $chunk.error '流式响应返回错误'; return $result }
                 if (-not [string]::IsNullOrWhiteSpace([string]$chunk.model)) { $result.model = [string]$chunk.model }
                 if ($null -ne $chunk.usage) {
                     if ($null -ne $chunk.usage.prompt_tokens) { $result.usagePrompt = [int]$chunk.usage.prompt_tokens }
@@ -614,16 +455,14 @@ function Invoke-AgentModelHttp {
                 if ($choiceList.Count -eq 0) { continue }
                 $delta = $choiceList[0].delta
                 if ($null -eq $delta) { continue }
-                $deltaReasoning = ''
-                if ($null -ne $delta.reasoning_content) { $deltaReasoning = [string]$delta.reasoning_content }
-                elseif ($null -ne $delta.reasoning) { $deltaReasoning = [string]$delta.reasoning }
+                $deltaReasoning = if ($null -ne $delta.reasoning_content) { [string]$delta.reasoning_content } elseif ($null -ne $delta.reasoning) { [string]$delta.reasoning } else { '' }
                 if ($deltaReasoning.Length -gt 0) {
-                    [void]$reasoningBuilder.Append($deltaReasoning)
+                    [void]$reasoning.Append($deltaReasoning)
                     if ($null -ne $EventQueue) { $EventQueue.Enqueue(@{ type = 'reasoning_delta'; content = $deltaReasoning }) }
                 }
                 $deltaContent = ConvertTo-AgentContentText $delta.content
                 if ($deltaContent.Length -gt 0) {
-                    [void]$textBuilder.Append($deltaContent)
+                    [void]$text.Append($deltaContent)
                     if ($null -ne $EventQueue) { $EventQueue.Enqueue(@{ type = 'content_delta'; content = $deltaContent }) }
                 }
                 if ($null -ne $delta.tool_calls) {
@@ -633,21 +472,15 @@ function Invoke-AgentModelHttp {
                         if (-not $toolEntries.ContainsKey($toolIndex)) { $toolEntries[$toolIndex] = @{ id = ''; name = ''; arguments = '' } }
                         $entry = $toolEntries[$toolIndex]
                         if (-not [string]::IsNullOrWhiteSpace([string]$toolDelta.id)) { $entry.id = [string]$toolDelta.id }
-                        $deltaFunction = $toolDelta.function
-                        if ($null -ne $deltaFunction) {
-                            $deltaName = [string]$deltaFunction.name
-                            if ($deltaName.Length -gt 0) {
-                                $currentName = [string]$entry.name
-                                if ($currentName.Length -eq 0) { $entry.name = $deltaName }
-                                elseif ($currentName -ne $deltaName -and -not $currentName.EndsWith($deltaName)) { $entry.name = $currentName + $deltaName }
-                            }
-                            if ($null -ne $deltaFunction.arguments) { $entry.arguments = [string]$entry.arguments + [string]$deltaFunction.arguments }
+                        if ($null -ne $toolDelta.function) {
+                            $entry.name += [string]$toolDelta.function.name
+                            $entry.arguments += [string]$toolDelta.function.arguments
                         }
                     }
                 }
             }
-            $result.content = $textBuilder.ToString()
-            $result.reasoning = $reasoningBuilder.ToString()
+            $result.content = $text.ToString()
+            $result.reasoning = $reasoning.ToString()
             $toolCallList = [System.Collections.Generic.List[object]]::new()
             foreach ($toolKey in @($toolEntries.Keys | Sort-Object)) {
                 $entry = $toolEntries[$toolKey]
@@ -658,14 +491,7 @@ function Invoke-AgentModelHttp {
             }
             $result.tool_calls = @($toolCallList.ToArray())
             if ([int]$result.usageTotal -le 0) { $result.usageTotal = [int]$result.usagePrompt + [int]$result.usageCompletion }
-            return $result
-        } catch {
-            if ([string]::IsNullOrEmpty([string]$result.error)) {
-                $result.ok = $false
-                $result.error = '流式响应读取失败: ' + $_.Exception.Message
-            }
-            $result.content = $textBuilder.ToString()
-            $result.reasoning = $reasoningBuilder.ToString()
+            $result.ok = $true
             return $result
         } finally {
             $reader.Dispose()
@@ -685,85 +511,22 @@ function Invoke-AgentModelHttp {
     }
 }
 
-function ConvertFrom-AgentModelJson {
-    param([string]$Content)
-    $parsed = @{ ok = $false; content = ''; reasoning = ''; tool_calls = @(); model = ''; usagePrompt = 0; usageCompletion = 0; usageTotal = 0; error = '' }
-    try {
-        $json = $Content | ConvertFrom-Json
-        if ($null -ne $json.usage) {
-            if ($null -ne $json.usage.prompt_tokens) { $parsed.usagePrompt = [int]$json.usage.prompt_tokens }
-            if ($null -ne $json.usage.completion_tokens) { $parsed.usageCompletion = [int]$json.usage.completion_tokens }
-            if ($null -ne $json.usage.total_tokens) { $parsed.usageTotal = [int]$json.usage.total_tokens }
-        }
-        if ($parsed.usageTotal -le 0) { $parsed.usageTotal = $parsed.usagePrompt + $parsed.usageCompletion }
-        if ($null -ne $json.error) { $parsed.error = Get-AgentErrorText $json.error '模型服务返回错误'; return $parsed }
-        $choiceList = @($json.choices)
-        if ($choiceList.Count -eq 0 -or $null -eq $choiceList[0].message) { $parsed.error = '模型响应缺少 choices[0].message'; return $parsed }
-        $message = $choiceList[0].message
-        if ($null -ne $message.reasoning_content) { $parsed.reasoning = [string]$message.reasoning_content }
-        elseif ($null -ne $message.reasoning) { $parsed.reasoning = [string]$message.reasoning }
-        $parsed.content = ConvertTo-AgentContentText $message.content
-        $calls = [System.Collections.Generic.List[object]]::new()
-        foreach ($call in @($message.tool_calls)) {
-            if ($null -eq $call -or $null -eq $call.function -or [string]::IsNullOrWhiteSpace([string]$call.function.name)) { continue }
-            $argumentsText = ''
-            if ($null -ne $call.function.arguments) {
-                if ($call.function.arguments -is [string]) { $argumentsText = [string]$call.function.arguments }
-                else { $argumentsText = ConvertTo-Json -InputObject $call.function.arguments -Depth 20 -Compress }
-            }
-            $callId = [string]$call.id
-            if ([string]::IsNullOrWhiteSpace($callId)) { $callId = 'call_' + [Guid]::NewGuid().ToString('N').Substring(0, 10) }
-            $calls.Add([ordered]@{ id = $callId; type = 'function'; function = [ordered]@{ name = [string]$call.function.name; arguments = $argumentsText } })
-        }
-        $parsed.tool_calls = @($calls.ToArray())
-        if (-not [string]::IsNullOrWhiteSpace([string]$json.model)) { $parsed.model = [string]$json.model }
-        $parsed.ok = $true
-    } catch {
-        $parsed.error = '解析模型响应失败: ' + $_.Exception.Message
-    }
-    return $parsed
-}
-
 function Invoke-AgentSingleModelRequest {
     param([object[]]$Messages, [hashtable]$Config, $EventQueue = $null)
     $modelName = [string]$Config['model']
-    $result = @{ ok = $false; model = $modelName; content = ''; tool_calls = @(); error = ''; usagePrompt = 0; usageCompletion = 0; usageTotal = 0; streamed = $false; reasoning = ''; statusCode = 0; responseBody = '' }
+    $result = @{ ok = $false; model = $modelName; content = ''; reasoning = ''; tool_calls = @(); usagePrompt = 0; usageCompletion = 0; usageTotal = 0; statusCode = 0; responseBody = ''; error = '' }
     if ([string]::IsNullOrWhiteSpace($modelName)) { $result.error = '未指定模型'; return $result }
-    $useStream = ($null -ne $EventQueue)
     $requestUrl = (ConvertTo-NormalizedBaseUrl ([string]$Config['baseUrl'])) + '/chat/completions'
     $bodyText = ConvertTo-Json -InputObject ([ordered]@{
         model = $modelName
         messages = @($Messages)
         tools = @(Get-AgentToolDefinitions)
         tool_choice = 'auto'
-        stream = $useStream
+        stream = $true
     }) -Depth 50 -Compress
-    $http = Invoke-AgentModelHttp -Url $requestUrl -ApiKey ([string]$Config['apiKey']) -BodyText $bodyText -Stream $useStream -EventQueue $EventQueue
-    $result.statusCode = [int]$http.statusCode
-    if (-not $http.ok) {
-        $result.error = '模型请求失败: ' + [string]$http.error
-        $result.responseBody = [string]$http.responseBody
-        return $result
-    }
-    if ([bool]$http.streamed) {
-        foreach ($key in @('content', 'reasoning', 'tool_calls', 'model', 'usagePrompt', 'usageCompletion', 'usageTotal', 'streamed')) { $result[$key] = $http[$key] }
-        $result.ok = $true
-        return $result
-    }
-    $parsed = ConvertFrom-AgentModelJson ([string]$http.responseBody)
-    $result.usagePrompt = [int]$parsed.usagePrompt
-    $result.usageCompletion = [int]$parsed.usageCompletion
-    $result.usageTotal = [int]$parsed.usageTotal
-    $result.reasoning = [string]$parsed.reasoning
-    if (-not [bool]$parsed.ok) {
-        $result.statusCode = 200
-        $result.error = '模型请求失败: ' + [string]$parsed.error
-        return $result
-    }
-    $result.ok = $true
-    $result.content = [string]$parsed.content
-    $result.tool_calls = @($parsed.tool_calls)
-    if (-not [string]::IsNullOrWhiteSpace([string]$parsed.model)) { $result.model = [string]$parsed.model }
+    $http = Invoke-AgentModelHttp -Url $requestUrl -ApiKey ([string]$Config['apiKey']) -BodyText $bodyText -EventQueue $EventQueue
+    foreach ($key in @('ok', 'statusCode', 'content', 'reasoning', 'tool_calls', 'model', 'usagePrompt', 'usageCompletion', 'usageTotal', 'responseBody', 'error')) { $result[$key] = $http[$key] }
+    if (-not [bool]$http.ok) { $result.error = '模型请求失败: ' + [string]$http.error }
     return $result
 }
 
@@ -777,27 +540,18 @@ function New-AgentToolDefinition {
 
 function Get-AgentToolDefinitions {
     return @(
-        New-AgentToolDefinition 'read_file' '读取文本文件（小于 512KB），支持按行读取与字符截断。' ([ordered]@{
-            path = [ordered]@{ type = 'string'; description = '文件路径（绝对路径或相对工作目录）' }
-            start_line = [ordered]@{ type = 'integer'; description = '起始行号（从 1 开始），默认 1' }
-            end_line = [ordered]@{ type = 'integer'; description = '结束行号（包含），默认读到文件末尾' }
-            max_chars = [ordered]@{ type = 'integer'; description = '返回内容的最大字符数，默认 50000，最大 50000' }
+        New-AgentToolDefinition 'read_file' '读取文本文件（小于 512KB），返回文件内容、大小、修改时间。' ([ordered]@{
+            path = [ordered]@{ type = 'string'; description = '读取文件路径（相对工作目录，或绝对路径）' }
         }) @('path')
-        New-AgentToolDefinition 'write_file' '写入文本文件；省略 start_line 覆盖整个文件，提供 start_line 局部替换或插入，修改前自动备份。' ([ordered]@{
-            path = [ordered]@{ type = 'string'; description = '文件路径（绝对路径或相对工作目录）' }
-            content = [ordered]@{ type = 'string'; description = '要写入的完整文本内容，可为空字符串' }
-            start_line = [ordered]@{ type = 'integer'; description = '局部替换/插入的起始行号（从 1 开始）；省略表示覆盖整个文件' }
-            original_content = [ordered]@{ type = 'string'; description = '期望的原始内容（通常来自 read_file 的 content）；非空时严格校验，不匹配则不修改' }
+        New-AgentToolDefinition 'write_file' '写入文本文件，文件不存在则创建，已存在则覆盖全部内容并自动备份。' ([ordered]@{
+            path = [ordered]@{ type = 'string'; description = '写入文件路径（相对工作目录，或绝对路径）' }
+            content = [ordered]@{ type = 'string'; description = '要写入的文本内容（UTF-8 编码，\n 换行符）' }
         }) @('path', 'content')
-        New-AgentToolDefinition 'run_file' '执行本地程序或脚本（仅支持 .exe / .bat / .cmd / .py），返回退出码、stdout、stderr 和耗时。' ([ordered]@{
+        New-AgentToolDefinition 'run_file' '执行本地程序或脚本（仅支持 .exe / .bat / .cmd / .py），返回退出码、stdout、stderr、耗时和是否超时。' ([ordered]@{
             path = [ordered]@{ type = 'string'; description = '可执行文件或脚本路径（绝对路径、相对工作目录，或 PATH 中的命令名）' }
             arguments = [ordered]@{ type = 'string'; description = '传给程序或脚本的参数字符串，默认空' }
+            timeout = [ordered]@{ type = 'integer'; description = '执行超时时间（单位秒，范围 1-3600，默认 60 秒）'; minimum = 1; maximum = 3600 }
         }) @('path')
-        New-AgentToolDefinition 'sub_agent' '同步运行一个或多个子 Agent 任务（tasks 或 task_files 至少提供一项），返回全部结果。' ([ordered]@{
-            tasks = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' }; description = '任务指令列表（也支持单个字符串），每项启动一个子 Agent' }
-            task_files = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' }; description = '任务指令文件路径列表（也支持单个字符串）' }
-            wait = [ordered]@{ type = 'boolean'; description = '是否等待完成，仅支持 true' }
-        }) @()
         New-AgentToolDefinition 'ask_user' '向用户提问并等待回答（最多 300 秒），用户可选择选项、输入文本或关闭卡片。' ([ordered]@{
             question = [ordered]@{ type = 'string'; description = '要向用户提出的问题' }
             options = [ordered]@{ type = 'array'; items = [ordered]@{ type = 'string' }; description = '提供的选项列表（文本数组，用户也可以手动输入或不选）' }
@@ -806,10 +560,10 @@ function Get-AgentToolDefinitions {
 }
 
 function Get-AgentSystemPrompt {
-    param([hashtable]$Config, [int]$Depth = 0)
-    $promptLines = @(
+    param([hashtable]$Config)
+    return (@(
         '你是一个 LLM Agent 智能助手，可以调用工具完成任务。',
-        '可用工具：read_file（读取文件）、write_file（写入文件）、run_file（执行文件）、sub_agent（子 Agent）、ask_user（询问用户）。',
+        '可用工具：read_file（读取文件）、write_file（写入文件）、run_file（执行文件）、ask_user（询问用户）。',
         '需要用户确认或补充信息时，使用 ask_user 提问，不要替用户做重要的选择。',
         '最终回答使用用户提问相同的语言。',
         '',
@@ -821,177 +575,7 @@ function Get-AgentSystemPrompt {
         '1. 只允许在当前工程所在文件夹和系统临时文件夹内新增、修改、删除文件，禁止直接访问其它文件夹的文件',
         '2. 禁止执行关机、重启操作，禁止关停重要的应用程序或系统服务',
         '3. 禁止修改当前工程的代码记录。例如禁止执行 Git Commit、Revert 等命令'
-    )
-    if ($Depth -gt 0) {
-        $promptLines += ''
-        $promptLines += "你是子 Agent（嵌套深度 $Depth）。专注完成分配的任务并返回结果；如需继续委派子任务，只能使用同步 wait=true，无需与用户闲聊。子 Agent 无法向用户提问，需要确认时请自行决定并在结果中说明假设。"
-    }
-    return ($promptLines -join "`n")
-}
-
-function Remove-SubAgentRuntime {
-    param($Runtime)
-    if ($null -eq $Runtime) { return }
-    try { if ($null -ne $Runtime.powerShell -and $null -ne $Runtime.asyncResult) { [void]$Runtime.powerShell.EndInvoke($Runtime.asyncResult) } } catch { }
-    try { if ($null -ne $Runtime.powerShell) { $Runtime.powerShell.Dispose() } } catch { }
-    try { if ($null -ne $Runtime.runspace) { $Runtime.runspace.Close() } } catch { }
-    try { if ($null -ne $Runtime.runspace) { $Runtime.runspace.Dispose() } } catch { }
-}
-
-function New-SubAgentJobState {
-    param([string]$JobId, [string]$TaskPreview, [int]$Depth, [string]$Status = 'running', [string]$ErrorText = '')
-    return @{ jobId = $JobId; taskPreview = $TaskPreview; status = $Status; ok = $false; output = ''; error = $ErrorText; elapsedMs = [int64]0; toolCalls = 0; depth = $Depth }
-}
-
-function Start-SubAgentRunspace {
-    param([string]$JobId, [string]$TaskText, [string]$TaskPreview, [int]$Depth, [hashtable]$Config, $SharedJobs, $RuntimeRegistry = $null)
-    $SharedJobs[$JobId] = New-SubAgentJobState $JobId $TaskPreview $Depth
-    $runspace = $null
-    $powerShell = $null
-    try {
-        $runspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
-        $runspace.ApartmentState = [System.Threading.ApartmentState]::MTA
-        $runspace.Open()
-        $payload = @{
-            jobId = $JobId; taskText = $TaskText; taskPreview = $TaskPreview; depth = $Depth; config = $Config
-            coreSource = [string]$script:agentCoreSource; sharedJobs = $SharedJobs; runtimeRegistry = $RuntimeRegistry
-            ownerTurnId = [string]$script:agentActiveTurnId; requestTracker = $script:agentRequestTracker; processTracker = $script:agentProcessTracker
-        }
-        $workerScript = @'
-param($Payload)
-$ErrorActionPreference = 'Stop'
-$jobId = [string]$Payload['jobId']
-$depth = [int]$Payload['depth']
-$startedUtc = [DateTime]::UtcNow
-$script:agentCoreSource = [string]$Payload['coreSource']
-$script:agentActiveTurnId = [string]$Payload['ownerTurnId']
-$script:agentRequestTracker = $Payload['requestTracker']
-$script:agentProcessTracker = $Payload['processTracker']
-$jobResult = @{ jobId = $jobId; taskPreview = [string]$Payload['taskPreview']; status = 'failed'; ok = $false; output = ''; error = ''; elapsedMs = [int64]0; toolCalls = 0; depth = $depth }
-try {
-    . ([scriptblock]::Create($script:agentCoreSource))
-    $turn = Invoke-Agent-Turn -History @([ordered]@{ role = 'user'; content = [string]$Payload['taskText'] }) -Config $Payload['config'] -Depth $depth -SharedJobs $Payload['sharedJobs'] -RuntimeRegistry $Payload['runtimeRegistry']
-    if ($null -eq $turn) { $jobResult['error'] = '子 Agent 未返回结果' }
-    else {
-        $jobResult['toolCalls'] = [int]$turn['toolCalls']
-        $jobResult['output'] = [string]$turn['output']
-        if ([bool]$turn['ok']) { $jobResult['status'] = 'completed'; $jobResult['ok'] = $true } else { $jobResult['error'] = [string]$turn['error'] }
-    }
-} catch {
-    $jobResult['error'] = '子 Agent 执行异常: ' + $_.Exception.Message
-} finally {
-    $jobResult['elapsedMs'] = [int64](([DateTime]::UtcNow - $startedUtc).TotalMilliseconds)
-    $jobResult['completedUtc'] = [DateTime]::UtcNow
-    try { $Payload['sharedJobs'][$jobId] = $jobResult } catch { }
-}
-'@
-        $powerShell = [System.Management.Automation.PowerShell]::Create()
-        $powerShell.Runspace = $runspace
-        [void]$powerShell.AddScript($workerScript)
-        [void]$powerShell.AddArgument($payload)
-        $asyncResult = $powerShell.BeginInvoke()
-        return @{ powerShell = $powerShell; runspace = $runspace; asyncResult = $asyncResult }
-    } catch {
-        if ($null -ne $powerShell) { try { $powerShell.Dispose() } catch { } }
-        if ($null -ne $runspace) { try { $runspace.Close() } catch { }; try { $runspace.Dispose() } catch { } }
-        $SharedJobs[$JobId] = New-SubAgentJobState $JobId $TaskPreview $Depth 'failed' ('启动子 Agent 运行空间失败: ' + $_.Exception.Message)
-        throw
-    }
-}
-
-function New-SubAgentTool {
-    param($Arguments, [hashtable]$Config, [int]$Depth = 0, $SharedJobs = $null, $RuntimeRegistry = $null)
-    if ($null -eq $SharedJobs) { $SharedJobs = [hashtable]::Synchronized(@{}) }
-    if ($Depth -ge 3) { return [ordered]@{ ok = $false; error = '子 Agent 嵌套深度已达到上限（3 层），请直接完成当前任务或返回结果' } }
-    $taskTexts = [System.Collections.Generic.List[string]]::new()
-    if ($null -ne $Arguments['tasks']) {
-        $rawTasks = $Arguments['tasks']
-        if ($rawTasks -is [string]) { $taskTexts.Add([string]$rawTasks) }
-        else { foreach ($taskItem in @($rawTasks)) { if ($null -ne $taskItem) { $taskTexts.Add([string]$taskItem) } } }
-    }
-    if ($null -ne $Arguments['task_files']) {
-        foreach ($fileItem in @($Arguments['task_files'])) {
-            if ($null -eq $fileItem) { continue }
-            $fileText = [string]$fileItem
-            if ([string]::IsNullOrWhiteSpace($fileText)) { return [ordered]@{ ok = $false; error = 'task_files 中包含空路径' } }
-            $taskFilePath = Resolve-AgentPath $fileText ([string]$Config['workingDirectory'])
-            if (-not [System.IO.File]::Exists($taskFilePath)) { return [ordered]@{ ok = $false; error = "任务文件不存在: $taskFilePath" } }
-            $fileData = Read-AgentTextFile $taskFilePath
-            if ($fileData.Info.IsBinary) { return [ordered]@{ ok = $false; error = "任务文件是二进制文件，无法读取: $taskFilePath" } }
-            $fileTaskText = [string]$fileData.Text
-            if ([string]::IsNullOrWhiteSpace($fileTaskText)) { return [ordered]@{ ok = $false; error = "任务文件内容为空: $taskFilePath" } }
-            $taskTexts.Add($fileTaskText)
-        }
-    }
-    if ($taskTexts.Count -eq 0) { return [ordered]@{ ok = $false; error = '必须提供 tasks 或 task_files 至少一个非空任务' } }
-    for ($taskIndex = 0; $taskIndex -lt $taskTexts.Count; $taskIndex++) {
-        if ([string]::IsNullOrWhiteSpace([string]$taskTexts[$taskIndex])) { return [ordered]@{ ok = $false; error = "第 $($taskIndex + 1) 个任务内容为空" } }
-    }
-    if ($taskTexts.Count -gt 16) { return [ordered]@{ ok = $false; error = "单次 sub_agent 最多支持 16 个任务，当前 $($taskTexts.Count) 个，请拆分批次" } }
-    if ($null -ne $RuntimeRegistry) {
-        $runningCount = 0
-        foreach ($runtimeKey in @($RuntimeRegistry.Keys)) {
-            $runtimeItem = $RuntimeRegistry[$runtimeKey]
-            if ($null -eq $runtimeItem) { continue }
-            $completed = $false
-            try { $completed = ($null -ne $runtimeItem.asyncResult -and $runtimeItem.asyncResult.IsCompleted) } catch { $completed = $true }
-            if (-not $completed) { $runningCount++ }
-        }
-        if (($runningCount + $taskTexts.Count) -gt 8) { return [ordered]@{ ok = $false; error = "同时运行的子 Agent 已达上限（8 个），当前运行 $runningCount 个，请等待完成后重试" } }
-    }
-    if ($Arguments.ContainsKey('wait') -and $null -ne $Arguments['wait']) {
-        $waitValue = $Arguments['wait']
-        $waitText = if ($waitValue -is [bool]) { [string]$waitValue } else { ([string]$waitValue).Trim().ToLowerInvariant() }
-        if ($waitText -eq 'false' -or $waitText -eq '0' -or $waitText -eq 'no') { return [ordered]@{ ok = $false; error = '当前运行模式不支持异步子 Agent，请使用 wait=true 同步等待结果' } }
-    }
-    $batchId = [Guid]::NewGuid().ToString('N').Substring(0, 8)
-    $startedJobs = [System.Collections.Generic.List[object]]::new()
-    for ($taskIndex = 0; $taskIndex -lt $taskTexts.Count; $taskIndex++) {
-        $taskText = [string]$taskTexts[$taskIndex]
-        $taskPreview = ($taskText -replace '\s+', ' ').Trim()
-        if ($taskPreview.Length -gt 120) { $taskPreview = $taskPreview.Substring(0, 120) + '...' }
-        if ($taskPreview.Length -eq 0) { $taskPreview = '（空任务）' }
-        $jobId = 'sub-' + $batchId + '-' + ($taskIndex + 1)
-        try {
-            $runtime = Start-SubAgentRunspace -JobId $jobId -TaskText $taskText -TaskPreview $taskPreview -Depth ($Depth + 1) -Config $Config -SharedJobs $SharedJobs -RuntimeRegistry $RuntimeRegistry
-            if ($null -ne $RuntimeRegistry) { $RuntimeRegistry[$jobId] = $runtime }
-            $startedJobs.Add(@{ runtime = $runtime; jobId = $jobId; index = ($taskIndex + 1); taskPreview = $taskPreview; failedEntry = $null })
-        } catch {
-            try { $SharedJobs.Remove($jobId) } catch { }
-            $startedJobs.Add(@{ runtime = $null; jobId = $jobId; index = ($taskIndex + 1); taskPreview = $taskPreview; failedEntry = (New-SubAgentJobState $jobId $taskPreview ($Depth + 1) 'failed' ('启动子 Agent 失败: ' + $_.Exception.Message)) })
-        }
-    }
-    $results = @()
-    foreach ($startedJob in $startedJobs) {
-        $jobId = [string]$startedJob.jobId
-        $taskPreview = [string]$startedJob.taskPreview
-        $jobEntry = $startedJob.failedEntry
-        if ($null -eq $jobEntry) {
-            $runtime = $startedJob.runtime
-            while ($true) {
-                $jobEntry = $SharedJobs[$jobId]
-                if ($null -ne $jobEntry -and [string]$jobEntry.status -ne 'running') { break }
-                $runtimeDone = $false
-                try { $runtimeDone = ($null -ne $runtime.asyncResult -and $runtime.asyncResult.IsCompleted) } catch { $runtimeDone = $true }
-                if ($runtimeDone) {
-                    Start-Sleep -Milliseconds 50
-                    $jobEntry = $SharedJobs[$jobId]
-                    if ($null -eq $jobEntry -or [string]$jobEntry.status -eq 'running') { $jobEntry = New-SubAgentJobState $jobId $taskPreview ($Depth + 1) 'failed' '子 Agent 运行空间提前结束' }
-                    break
-                }
-                Start-Sleep -Milliseconds 80
-            }
-            Remove-SubAgentRuntime $runtime
-            try { $SharedJobs.Remove($jobId) } catch { }
-            if ($null -ne $RuntimeRegistry) { try { $RuntimeRegistry.Remove($jobId) } catch { } }
-        }
-        $results += [ordered]@{ job_id = $jobId; index = [int]$startedJob.index; task_preview = $taskPreview; status = [string]$jobEntry.status; ok = [bool]$jobEntry.ok; output = [string]$jobEntry.output; error = [string]$jobEntry.error; elapsed_ms = [int64]$jobEntry.elapsedMs; tool_calls = [int]$jobEntry.toolCalls }
-    }
-    $failedCount = 0
-    foreach ($resultItem in $results) { if (-not [bool]$resultItem.ok) { $failedCount++ } }
-    $subAgentResult = [ordered]@{ ok = ($failedCount -eq 0); mode = 'sync'; total = $results.Count; succeeded = ($results.Count - $failedCount); failed = $failedCount; results = $results }
-    if ($failedCount -gt 0) { $subAgentResult.error = "$failedCount 个子 Agent 任务失败，详情见 results" }
-    return $subAgentResult
+    ) -join "`n")
 }
 
 function Invoke-AskUserTool {
@@ -1035,30 +619,27 @@ function Invoke-AskUserTool {
         if ([bool]$answerSlot['cancelled']) { return [ordered]@{ ok = $false; cancelled = $true; error = '用户已取消回答' } }
         Start-Sleep -Milliseconds 100
     }
-    try { $EventQueue.Enqueue(@{ type = 'ask_user_closed'; id = $askId; reason = 'timeout' }) } catch { }
     return [ordered]@{ ok = $false; cancelled = $true; error = '等待用户回答超时' }
 }
 
 function Invoke-AgentTool {
-    param([string]$Name, $Arguments, [hashtable]$Config, [int]$Depth = 0, $SharedJobs = $null, $RuntimeRegistry = $null, $EventQueue = $null, $AskStore = $null)
+    param([string]$Name, $Arguments, [hashtable]$Config, $EventQueue = $null, $AskStore = $null)
     if ($null -eq $Arguments) { $Arguments = @{} }
     try {
         switch ($Name) {
             'read_file' { return (Read-File-Tool -Arguments $Arguments -Config $Config) }
             'write_file' { return (Write-File-Tool -Arguments $Arguments -Config $Config) }
             'run_file' { return (Invoke-RunFile-Tool -Arguments $Arguments -Config $Config) }
-            'sub_agent' { return (New-SubAgentTool -Arguments $Arguments -Config $Config -Depth $Depth -SharedJobs $SharedJobs -RuntimeRegistry $RuntimeRegistry) }
             'ask_user' { return (Invoke-AskUserTool -Arguments $Arguments -EventQueue $EventQueue -AskStore $AskStore) }
             default { return [ordered]@{ ok = $false; error = "未知工具: $Name" } }
         }
     } catch {
-        if ($Name -eq 'write_file') { return [ordered]@{ ok = $false; modified = $false; error = "工具 $Name 执行异常: $($_.Exception.Message)" } }
         return [ordered]@{ ok = $false; error = "工具 $Name 执行异常: $($_.Exception.Message)" }
     }
 }
 
 function Invoke-Agent-Turn {
-    param([object[]]$History, [hashtable]$Config, [int]$Depth = 0, $EventQueue = $null, $SharedJobs = $null, $RuntimeRegistry = $null, $AskStore = $null)
+    param([object[]]$History, [hashtable]$Config, $EventQueue = $null, $AskStore = $null)
     $messages = [System.Collections.Generic.List[object]]::new()
     foreach ($historyItem in @($History)) { if ($null -ne $historyItem) { $messages.Add($historyItem) } }
     $lastText = ''
@@ -1072,25 +653,22 @@ function Invoke-Agent-Turn {
     $round = 0
     while ($true) {
         $round++
-        $systemPromptText = Get-AgentSystemPrompt -Config $Config -Depth $Depth
-        $requestMessages = @([ordered]@{ role = 'system'; content = $systemPromptText }) + @($messages.ToArray())
+        $requestMessages = @([ordered]@{ role = 'system'; content = (Get-AgentSystemPrompt -Config $Config) }) + @($messages.ToArray())
         $modelResponse = Invoke-AgentSingleModelRequest -Messages $requestMessages -Config $Config -EventQueue $EventQueue
         $usagePrompt += [int]$modelResponse.usagePrompt
         $usageCompletion += [int]$modelResponse.usageCompletion
         $usageTotal += [int]$modelResponse.usageTotal
         if (-not [string]::IsNullOrWhiteSpace([string]$modelResponse.model)) { $lastModelName = [string]$modelResponse.model }
-        if (-not $modelResponse.ok) {
+        if (-not [bool]$modelResponse.ok) {
             $errorStatus = [int]$modelResponse.statusCode
             if ($errorStatus -lt 400) { $errorStatus = 502 }
             return @{
                 ok = $false; output = $lastText; error = [string]$modelResponse.error; toolCalls = $toolCallCount; model = $lastModelName
                 trace = @($toolCallTrace); errorBody = [string]$modelResponse.responseBody; errorStatus = $errorStatus
-                usagePrompt = $usagePrompt; usageCompletion = $usageCompletion; usageTotal = $usageTotal
+                usagePrompt = $usagePrompt; usageCompletion = $usageCompletion; usageTotal = $usageTotal; reasoning = [string]$modelResponse.reasoning
             }
         }
-        $modelStreamed = [bool]$modelResponse.streamed
         $modelReasoning = [string]$modelResponse.reasoning
-        if (-not $modelStreamed -and $modelReasoning.Length -gt 0 -and $null -ne $EventQueue) { $EventQueue.Enqueue(@{ type = 'reasoning_delta'; content = $modelReasoning }) }
         $assistantText = [string]$modelResponse.content
         $toolCalls = @($modelResponse.tool_calls)
         if ($toolCalls.Count -eq 0) {
@@ -1098,7 +676,7 @@ function Invoke-Agent-Turn {
                 return @{
                     ok = $false; output = $lastText; error = '模型未生成正文'; toolCalls = $toolCallCount; model = $lastModelName
                     trace = @($toolCallTrace); errorStatus = 502
-                    usagePrompt = $usagePrompt; usageCompletion = $usageCompletion; usageTotal = $usageTotal
+                    usagePrompt = $usagePrompt; usageCompletion = $usageCompletion; usageTotal = $usageTotal; reasoning = $modelReasoning
                 }
             }
             $messages.Add([ordered]@{ role = 'assistant'; content = $assistantText })
@@ -1116,35 +694,35 @@ function Invoke-Agent-Turn {
             $usedToolCallIds[$callIdText] = $true
         }
         $messages.Add([ordered]@{ role = 'assistant'; content = $assistantText; tool_calls = $toolCalls })
-        if (-not [string]::IsNullOrWhiteSpace($assistantText)) {
-            $lastText = $assistantText
-            if ($null -ne $EventQueue -and -not $modelStreamed) { $EventQueue.Enqueue(@{ type = 'content_delta'; content = $assistantText }) }
-        }
+        if (-not [string]::IsNullOrWhiteSpace($assistantText)) { $lastText = $assistantText }
         foreach ($toolCall in $toolCalls) {
             $toolCallId = [string]$toolCall['id']
             $toolName = [string]$toolCall['function']['name']
             $toolArgumentsText = [string]$toolCall['function']['arguments']
             if ($null -ne $EventQueue) { $EventQueue.Enqueue(@{ type = 'tool_call'; id = $toolCallId; name = $toolName; arguments = $toolArgumentsText; round = $round }) }
             $argumentsTable = @{}
-            $parseError = ''
+            $displayArguments = $toolArgumentsText
+            $argumentsValid = $false
             if (-not [string]::IsNullOrWhiteSpace($toolArgumentsText)) {
                 try {
                     $parsedArguments = $toolArgumentsText | ConvertFrom-Json
                     if ($null -ne $parsedArguments -and $parsedArguments -isnot [string] -and $parsedArguments -isnot [array]) {
                         foreach ($argumentProperty in $parsedArguments.PSObject.Properties) { $argumentsTable[$argumentProperty.Name] = $argumentProperty.Value }
+                        $displayArguments = $argumentsTable
+                        $argumentsValid = $true
                     }
-                } catch { $parseError = $_.Exception.Message }
+                } catch { }
             }
-            if ($parseError) {
-                $toolResult = [ordered]@{ ok = $false; error = "工具参数 JSON 解析失败: $parseError" }
+            if ($argumentsValid) {
+                $toolResult = Invoke-AgentTool -Name $toolName -Arguments $argumentsTable -Config $Config -EventQueue $EventQueue -AskStore $AskStore
             } else {
-                $toolResult = Invoke-AgentTool -Name $toolName -Arguments $argumentsTable -Config $Config -Depth $Depth -SharedJobs $SharedJobs -RuntimeRegistry $RuntimeRegistry -EventQueue $EventQueue -AskStore $AskStore
+                $toolResult = [ordered]@{ ok = $false; error = '工具参数不是合法的 JSON 对象' }
             }
             $toolCallCount++
             $toolResultText = ''
             try { $toolResultText = ConvertTo-Json -InputObject $toolResult -Depth 30 -Compress } catch { $toolResultText = '{"ok":false,"error":"工具结果序列化失败"}' }
             $messages.Add([ordered]@{ role = 'tool'; tool_call_id = $toolCallId; content = $toolResultText })
-            $toolCallTrace += [ordered]@{ round = $round; name = $toolName; arguments = $argumentsTable; result = $toolResult }
+            $toolCallTrace += [ordered]@{ round = $round; name = $toolName; arguments = $displayArguments; result = $toolResult }
             if ($null -ne $EventQueue) { $EventQueue.Enqueue(@{ type = 'tool_result'; id = $toolCallId; name = $toolName; ok = [bool]$toolResult.ok; content = $toolResultText }) }
         }
     }
@@ -1214,7 +792,6 @@ function Send-AgentHttpError {
 function Send-AgentStaticFile {
     param($Context, [string]$FilePath, [string]$ContentType)
     if ([string]::IsNullOrEmpty($FilePath) -or -not [System.IO.File]::Exists($FilePath)) { Send-AgentHttpError $Context 404 'not found'; return }
-    $fileBytes = $null
     try { $fileBytes = [System.IO.File]::ReadAllBytes($FilePath) } catch { Send-AgentHttpError $Context 500 'read file failed'; return }
     Send-AgentHttpBytes $Context 200 $ContentType $fileBytes
 }
@@ -1276,7 +853,7 @@ function Send-AgentServerTurnEvent {
             $index = [int]$StreamState['nextToolIndex']
             $StreamState['nextToolIndex'] = $index + 1
             $argumentText = if ($EventItem['arguments'] -is [string]) { [string]$EventItem['arguments'] } else { '' }
-            $parsedArguments = @{}
+            $parsedArguments = $argumentText
             if (-not [string]::IsNullOrWhiteSpace($argumentText)) {
                 try { $parsedArguments = $argumentText | ConvertFrom-Json } catch { $parsedArguments = $argumentText }
             }
@@ -1356,7 +933,7 @@ function Invoke-AgentServerAskAnswer {
     param($Context, [hashtable]$State)
     $request = $null
     try { $request = (Read-AgentHttpBody $Context) | ConvertFrom-Json } catch { $request = $null }
-    if ($null -eq $request -or $request -is [array]) { Send-AgentHttpError $Context 400 'request invalid'; return }
+    if ($null -eq $request -or $request -isnot [System.Management.Automation.PSCustomObject]) { Send-AgentHttpError $Context 400 'request invalid'; return }
     $askId = [string]$request.id
     $action = if ([string]$request.action -eq 'cancel') { 'cancel' } else { 'answer' }
     $answerText = if ($null -eq $request.answer) { '' } else { ([string]$request.answer).Trim() }
@@ -1405,13 +982,10 @@ function Stop-AgentTurnResources {
 
 function Invoke-AgentServerChat {
     param($Context, [hashtable]$State)
-    $rawBody = ''
+    $rawBody = Read-AgentHttpBody $Context
     $request = $null
-    try {
-        $rawBody = Read-AgentHttpBody $Context
-        $request = $rawBody | ConvertFrom-Json
-    } catch { $request = $null }
-    if ($null -eq $request -or $request -is [array]) { Send-AgentChatError $Context $State $rawBody 400 'request invalid'; return }
+    try { $request = $rawBody | ConvertFrom-Json } catch { $request = $null }
+    if ($null -eq $request -or $request -isnot [System.Management.Automation.PSCustomObject]) { Send-AgentChatError $Context $State $rawBody 400 'request invalid'; return }
     $rawMessages = $request.messages
     if ($null -eq $rawMessages) { Send-AgentChatError $Context $State $request 400 'messages invalid'; return }
     $history = [System.Collections.Generic.List[object]]::new()
@@ -1430,27 +1004,24 @@ function Invoke-AgentServerChat {
     if ($modelPool.Count -eq 0) { Send-AgentChatError $Context $State $request 404 'model not found'; return }
     $modelEntry = Get-Random -InputObject $modelPool
     $config = @{
-        baseUrl = [string]$modelEntry.baseUrl; apiKey = [string]$modelEntry.apiKey
-        model = [string]$modelEntry.id; workingDirectory = [string]$State['workingDirectory']
+        baseUrl = [string]$modelEntry.baseUrl; apiKey = [string]$modelEntry.apiKey; model = [string]$modelEntry.id
+        workingDirectory = [string]$State['workingDirectory']
     }
     $turnId = 'turn-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
-    $streamValue = $request.stream
-    $wantStream = ($streamValue -is [bool] -and [bool]$streamValue)
+    $wantStream = ($request.stream -is [bool] -and [bool]$request.stream)
     $eventQueue = $null
     if ($wantStream) { $eventQueue = [System.Collections.Concurrent.ConcurrentQueue[object]]::new() }
     $turnPayload = @{ turnId = $turnId; history = @($history.ToArray()); config = $config; eventQueue = $eventQueue; state = $State }
     $turnScript = @'
 param($Payload)
 $ErrorActionPreference = 'Stop'
-$state = $Payload['state']
-$script:agentCoreSource = [string]$state['coreSource']
 $script:agentActiveTurnId = [string]$Payload['turnId']
-$script:agentRequestTracker = $state['requestTracker']
-$script:agentProcessTracker = $state['processTracker']
+$script:agentRequestTracker = $Payload['state']['requestTracker']
+$script:agentProcessTracker = $Payload['state']['processTracker']
 try {
-    return Invoke-Agent-Turn -History @($Payload['history']) -Config $Payload['config'] -Depth 0 -EventQueue $Payload['eventQueue'] -SharedJobs $state['sharedJobs'] -RuntimeRegistry $state['runtimeRegistry'] -AskStore $state['asks']
+    return Invoke-Agent-Turn -History @($Payload['history']) -Config $Payload['config'] -EventQueue $Payload['eventQueue'] -AskStore $Payload['state']['asks']
 } catch {
-    return @{ ok = $false; output = ''; error = ('Agent 执行异常: ' + $_.Exception.Message); toolCalls = 0; model = [string]$Payload['config']['model']; trace = @(); errorStatus = 500; usagePrompt = 0; usageCompletion = 0; usageTotal = 0 }
+    return @{ ok = $false; output = ''; error = ('Agent 执行异常: ' + $_.Exception.Message); toolCalls = 0; model = [string]$Payload['config']['model']; trace = @(); errorStatus = 500; usagePrompt = 0; usageCompletion = 0; usageTotal = 0; reasoning = '' }
 }
 '@
     $streamState = @{
@@ -1471,13 +1042,15 @@ try {
             return
         }
         if ($wantStream) {
+            $lastWrite = [DateTime]::UtcNow
             while ($true) {
                 $eventItem = $null
-                while ($eventQueue.TryDequeue([ref]$eventItem)) { Send-AgentServerTurnEvent $Context $streamState $eventItem }
+                while ($eventQueue.TryDequeue([ref]$eventItem)) { Send-AgentServerTurnEvent $Context $streamState $eventItem; $lastWrite = [DateTime]::UtcNow }
                 if ($turnAsync.IsCompleted) {
                     while ($eventQueue.TryDequeue([ref]$eventItem)) { Send-AgentServerTurnEvent $Context $streamState $eventItem }
                     break
                 }
+                if ((([DateTime]::UtcNow) - $lastWrite).TotalMilliseconds -gt 1000) { Write-AgentSseRaw $Context $streamState ": ping`n`n"; $lastWrite = [DateTime]::UtcNow }
                 Start-Sleep -Milliseconds 15
             }
         } else {
@@ -1508,7 +1081,8 @@ try {
         if (-not $emptyReply) {
             $errorStatus = [int]$turnResult['errorStatus']; if ($errorStatus -lt 400) { $errorStatus = 502 }
             $errorBody = [string]$turnResult['errorBody']; if ([string]::IsNullOrWhiteSpace($errorBody)) { $errorBody = $errorText }
-            $errorIsJson = $errorBody.TrimStart().StartsWith('{'); $logResponse = $errorBody
+            $errorIsJson = $errorBody.TrimStart().StartsWith('{')
+            $logResponse = $errorBody
             if ($errorIsJson) { try { $logResponse = $errorBody | ConvertFrom-Json } catch { } }
             Add-AgentLogRecord $State $request $errorStatus $logResponse
             try {
@@ -1588,8 +1162,7 @@ function Invoke-AgentServerRequest {
                 return
             }
             if ($path -eq '/api/v1/log/view') {
-                $logRecords = @($State['logRecords'].ToArray())
-                Send-AgentHttpJson $Context 200 $logRecords
+                Send-AgentHttpJson $Context 200 @($State['logRecords'].ToArray())
                 return
             }
             if ($path -eq '/api/v1/log/clear') {
@@ -1614,33 +1187,26 @@ function Invoke-AgentServerRequest {
 
 function Show-AgentFatalDialog {
     param($Form, [string]$Message)
-    try { [System.Windows.Forms.MessageBox]::Show($Form, $Message, 'MyLLMAgent', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) | Out-Null } catch { }
+    try { [void][System.Windows.Forms.MessageBox]::Show($Form, $Message, 'MyLLMAgent', [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error) } catch { }
     try { $Form.Close() } catch { }
 }
 
 try {
     $script:engineFunctions = Get-AgentEngineFunctions
-    $script:agentCoreSource = (@($script:engineFunctions | ForEach-Object { $_.Extent.Text }) -join "`n`n")
-    if ([string]::IsNullOrWhiteSpace($script:agentCoreSource)) { throw '加载 Agent 核心函数源码失败' }
-    $engineSessionState = New-AgentSessionState $script:engineFunctions
-    $script:turnPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 8, $engineSessionState, $Host)
+    $script:engineState = New-AgentSessionState $script:engineFunctions
+    $script:turnPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 8, $script:engineState, $Host)
     $script:turnPool.Open()
-    $script:httpPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 16, $engineSessionState.Clone(), $Host)
+    $script:httpPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 16, $script:engineState.Clone(), $Host)
     $script:httpPool.Open()
     $script:webRoot = [System.IO.Path]::Combine($scriptDirectory, 'web')
-    $script:agentSharedJobs = [hashtable]::Synchronized(@{})
-    $script:agentRuntimeRegistry = [hashtable]::Synchronized(@{})
     $script:agentRequestTracker = [hashtable]::Synchronized(@{})
     $script:agentProcessTracker = [hashtable]::Synchronized(@{})
     $script:serverState = [hashtable]::Synchronized(@{
         modelsJsonPath = [string]$script:modelsJsonPath
         defaultModel = [string]$script:agentConfig['model']
         workingDirectory = [string]$script:agentConfig['workingDirectory']
-        coreSource = [string]$script:agentCoreSource
         turnPool = $script:turnPool
         asks = [hashtable]::Synchronized(@{})
-        sharedJobs = $script:agentSharedJobs
-        runtimeRegistry = $script:agentRuntimeRegistry
         requestTracker = $script:agentRequestTracker
         processTracker = $script:agentProcessTracker
         logRecords = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
@@ -1717,7 +1283,7 @@ try {
     $webIndexPath = [System.IO.Path]::Combine($script:webRoot, 'index.html')
     if (-not [System.IO.File]::Exists($webIndexPath)) { throw "缺少界面文件: $webIndexPath" }
     $webView2LibDir = [System.IO.Path]::Combine($scriptDirectory, 'lib', 'webview2')
-    $webView2Arch = if ([Environment]::Is64BitProcess) { 'x64' } else { 'x86' }
+    $webView2Arch = if ([System.Environment]::Is64BitProcess) { 'x64' } else { 'x86' }
     foreach ($dllName in @('Microsoft.Web.WebView2.Core.dll', 'Microsoft.Web.WebView2.WinForms.dll')) {
         $dllPath = [System.IO.Path]::Combine($webView2LibDir, $dllName)
         if (-not [System.IO.File]::Exists($dllPath)) { throw "缺少 WebView2 运行库: $dllPath" }
@@ -1737,7 +1303,7 @@ try {
     $webView = [Microsoft.Web.WebView2.WinForms.WebView2]::new()
     $webView.Dock = [System.Windows.Forms.DockStyle]::Fill
     $mainForm.Controls.Add($webView)
-    $webViewUserData = [System.IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'MyLLMAgent', 'WebView2')
+    $webViewUserData = [System.IO.Path]::Combine([System.Environment]::GetFolderPath('LocalApplicationData'), 'MyLLMAgent', 'WebView2')
     [void][System.IO.Directory]::CreateDirectory($webViewUserData)
     $webView.CreationProperties = [Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties]::new()
     $webView.CreationProperties.UserDataFolder = $webViewUserData

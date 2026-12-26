@@ -280,11 +280,11 @@
       <h3>服务端处理流程</h3>
       <ol>
         <li>根据 <code>model</code> 在 <code>models.json</code> 中找到配置池并随机取一条作为上游配置（<code>baseUrl</code>、<code>apiKey</code>、<code>model</code>）。</li>
-        <li>在消息前追加内置系统提示词（角色、工作目录、5 个工具的使用说明），附带工具定义（<code>tools</code> + <code>tool_choice: "auto"</code>）后请求上游 <code>{baseUrl}/chat/completions</code>，<code>stream: true</code>。</li>
+        <li>在消息前追加内置系统提示词（角色、工作目录、4 个工具的使用说明），附带工具定义（<code>tools</code> + <code>tool_choice: "auto"</code>）后请求上游 <code>{baseUrl}/chat/completions</code>，<code>stream: true</code>。</li>
         <li>边读取上游流边转发推理与正文增量；若某轮响应包含 <code>tool_calls</code>，则执行对应工具并把结果作为 <code>role: "tool"</code> 消息追加到上下文，进入下一轮模型请求。</li>
         <li>直到某一轮没有工具调用且有正文输出时结束：流式模式发送结束帧（携带 <code>agent_trace</code>）、可选的 usage 帧与 <code>data: [DONE]</code>；非流式模式返回 <code>chat.completion</code> JSON。</li>
       </ol>
-      <div class="callout info">如果上游模型直接返回普通 JSON（未按 SSE 返回），服务端会把其中的推理内容与最终正文补发为 SSE 增量，页面体验保持一致。</div>
+      <div class="callout info">上游模型必须按请求返回 SSE 流；如果上游返回普通 JSON，服务端按「未返回 SSE 流」错误处理（HTTP 502），页面会展示错误并自动切换下一个模型。</div>
 
       <h3 id="sse">SSE 响应格式</h3>
       <p>成功建立 SSE 后响应头为 <code>Content-Type: text/event-stream; charset=utf-8</code>、<code>Cache-Control: no-store</code>、<code>Transfer-Encoding: chunked</code>。每个事件为一行 <code>data: &lt;JSON&gt;</code> 加一个空行，流以 <code>data: [DONE]</code> 结束。</p>
@@ -298,7 +298,7 @@
         <tr>
           <td>正文增量 chunk</td>
           <td><code>choices[0].delta.content</code></td>
-          <td>正文流式增量；如果本轮只有推理或工具调用而没有正文，则不会产生 <code>content</code> 事件。上游直接返回普通 JSON 时，服务端会把推理与最终正文补发为 SSE 增量（首帧携带 <code>role</code>）。</td>
+          <td>正文流式增量；如果本轮只有推理或工具调用而没有正文，则不会产生 <code>content</code> 事件。</td>
         </tr>
         <tr>
           <td><code>agent_tool</code>（开始）</td>
@@ -333,10 +333,10 @@
       </table></div>
       <div class="code-wrap" data-lang="json"><pre><code>{ "type": "agent_tool", "index": 0, "round": 1, "name": "read_file", "arguments": { "path": "hello.txt" } }
 
-{ "type": "agent_tool", "index": 0, "round": 1, "name": "read_file", "arguments": { "path": "hello.txt" }, "result": { "ok": true, "path": "C:\\demo\\hello.txt", "size_bytes": 11, "encoding": "utf-8", "total_lines": 1, "content": "hello world" } }
+{ "type": "agent_tool", "index": 0, "round": 1, "name": "read_file", "arguments": { "path": "hello.txt" }, "result": { "ok": true, "path": "C:\\demo\\hello.txt", "size_bytes": 11, "modified_time": "2026-12-25 19:00:00", "content": "hello world" } }
 
 { "type": "agent_ask_user", "id": "30559ed169b244fcafc37e5f49ba2ea4b6c2e1d09f3a4c7e8b1d2f3a4c5e6b7d", "question": "请选择处理方式", "options": ["A", "B"], "expires_at": 1735000300, "timeout_seconds": 300 }</code></pre></div>
-      <p class="muted">说明：<code>arguments</code> 与 <code>result</code> 通常为 JSON 对象/数组；如果模型给出的工具参数不是合法 JSON，<code>arguments</code> 会原样以字符串返回，并在随后的 <code>result</code> 中给出 <code>{ "ok": false, "error": "工具参数 JSON 解析失败: ..." }</code>，不会中断本轮对话。</p>
+      <p class="muted">说明：<code>arguments</code> 与 <code>result</code> 通常为 JSON 对象/数组；如果模型给出的工具参数不是合法 JSON，<code>arguments</code> 会原样以字符串返回，并在随后的 <code>result</code> 中给出 <code>{ "ok": false, "error": "工具参数不是合法的 JSON 对象" }</code>，不会中断本轮对话。</p>
 
       <h3 id="nonstream">非流式 JSON 响应</h3>
       <p><code>stream</code> 不为 <code>true</code> 时返回普通 <code>chat.completion</code> JSON，结构与 OpenAI 一致，并附带本轮全部工具调用记录 <code>agent_trace</code>。非流式请求不会产生增量事件，<code>ask_user</code> 会返回「当前非流式请求，不支持向用户提问，请自行决定并说明」；最终回答为空时按空正文正常返回。</p>
@@ -429,7 +429,7 @@ data: [DONE]</code></pre></div>
         <li>页面卡片状态显示「已提交：A」，1.5 秒后卡片自动移除；模型基于回答继续生成最终回复。</li>
         <li>用户点击右上角「×」关闭并放弃回答：卡片立即移除，页面调用 <code>POST /api/v1/ask_user/answer</code> 提交 <code>{ "id": "...", "action": "cancel" }</code>；<code>ask_user</code> 工具返回 <code>{ "ok": false, "cancelled": true, "error": "用户已取消回答" }</code>，模型可自行决定后续处理。</li>
       </ol>
-      <div class="callout warn">超时（300 秒）时页面倒计时归零并禁用按钮（显示「已超时，问题已失效」），工具返回 <code>{ "ok": false, "cancelled": true, "error": "等待用户回答超时" }</code>；超时后再提交回答会收到 <span class="tag">410</span> <code>已超时</code>。清空对话或断开 SSE 会中止当前轮次；同步 <code>sub_agent</code> 内部不支持 <code>ask_user</code>（会返回 <code>当前非流式请求，不支持向用户提问，请自行决定并说明</code>）。</div>
+      <div class="callout warn">超时（300 秒）时页面倒计时归零并禁用按钮（显示「已超时，问题已失效」），工具返回 <code>{ "ok": false, "cancelled": true, "error": "等待用户回答超时" }</code>；超时后再提交回答会收到 <span class="tag">410</span> <code>已超时</code>。清空对话或断开 SSE 会中止当前轮次。</div>
     </section>
 
     <!-- logs -->
@@ -462,32 +462,27 @@ data: [DONE]</code></pre></div>
     <!-- 工具参考 -->
     <section class="card" id="tools">
       <h2>工具参考</h2>
-      <p>以下 5 个工具在每一轮模型请求时以 function calling 的定义发送给上游模型。工具统一返回 JSON 对象：成功为 <code>{ "ok": true, ... }</code>，失败为 <code>{ "ok": false, "error": "..." }</code>；相对路径均相对当前工作目录解析。</p>
+      <p>以下 4 个工具在每一轮模型请求时以 function calling 的定义发送给上游模型。工具统一返回 JSON 对象：成功为 <code>{ "ok": true, ... }</code>，失败为 <code>{ "ok": false, "error": "..." }</code>；相对路径均相对当前工作目录解析。</p>
 
       <div class="tool" id="tool-read-file">
         <h3>read_file</h3>
-        <p>读取文件的基础信息与文本内容（仅支持小于 512KB 的文件），支持按行范围读取与长度截断；二进制文件会被拒绝。文件达到 512KB 时返回 <code>{ "ok": false, "error": "文件过大（N 字节），仅支持读取小于 512KB 的文件", "size_bytes": N }</code>（与 llm-agent 一致）。</p>
+        <p>读取文本文件的内容与基础信息，仅支持小于 512KB 的文件；二进制文件会被拒绝。文件达到 512KB 时返回 <code>{ "ok": false, "error": "文件过大（N 字节），仅支持读取小于 512KB 的文件", "size_bytes": N }</code>（与 llm-agent 一致）。</p>
         <div class="table-wrap"><table>
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
           <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>文件路径，绝对路径或相对工作目录。</td></tr>
-          <tr><td><code>start_line</code></td><td><span class="tag optional">可选</span></td><td>起始行号（从 1 开始），默认 1。</td></tr>
-          <tr><td><code>end_line</code></td><td><span class="tag optional">可选</span></td><td>结束行号（包含），默认读到文件末尾；不能小于 <code>start_line</code>。</td></tr>
-          <tr><td><code>max_chars</code></td><td><span class="tag optional">可选</span></td><td>返回内容的最大字符数，默认 50000，上限 50000。</td></tr>
         </table></div>
-        <p>自动检测文本编码（UTF-8 含/不含 BOM、UTF-16、UTF-32、GB18030 等）。返回字段：<code>ok</code>、<code>path</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>encoding</code>、<code>has_bom</code>、<code>total_lines</code>、<code>start_line</code>、<code>end_line</code>、<code>returned_lines</code>、<code>truncated</code>、<code>content</code>。</p>
+        <p>自动识别 UTF-8（含/不含 BOM）与 UTF-16（LE/BE）文本编码，换行统一为 <code>\n</code>。返回字段：<code>ok</code>、<code>path</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>content</code>；二进制文件额外返回 <code>is_binary: true</code> 与 <code>error</code>。</p>
       </div>
 
       <div class="tool" id="tool-write-file">
         <h3>write_file</h3>
-        <p>写入文本文件；修改已有文件前会自动备份到 <code>%TEMP%\my-llm-agent-backups\yyyyMMdd-HHmmss-xxxx.ext</code>，并在结果中返回 <code>backup</code> 路径。</p>
+        <p>写入文本文件（不存在则创建，已存在则覆盖全部内容）；修改已有文件前会自动备份到 <code>%TEMP%\my-llm-agent-backups\yyyyMMdd-HHmmss-xxxx.ext</code>，并在结果中返回 <code>backup</code> 路径。已有文件会沿用原编码（UTF-8 / UTF-16）与 BOM。</p>
         <div class="table-wrap"><table>
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
           <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>文件路径，绝对路径或相对工作目录。</td></tr>
-          <tr><td><code>content</code></td><td><span class="tag required">必填</span></td><td>要写入的完整字符内容，可为空字符串。</td></tr>
-          <tr><td><code>start_line</code></td><td><span class="tag optional">可选</span></td><td>省略时覆盖整个文件（不存在则创建）；提供时从该行开始局部替换/插入（可为「总行数 + 1」表示末尾追加）。</td></tr>
-          <tr><td><code>original_content</code></td><td><span class="tag optional">可选</span></td><td>期望的原始内容：整文件写入时与当前文件完整内容严格比较；局部写入时按行严格匹配 <code>original_content</code>。不匹配则不修改文件并返回错误。局部写入且 <code>original_content</code> 为空/省略时表示在 <code>start_line</code> 前插入 <code>content</code>。</td></tr>
+          <tr><td><code>content</code></td><td><span class="tag required">必填</span></td><td>要写入的完整文本内容，可为空字符串。</td></tr>
         </table></div>
-        <p>返回字段：<code>ok</code>、<code>modified</code>、<code>path</code>、<code>created</code>、<code>action</code>（<code>create</code> / <code>overwrite</code> / 局部写入）、<code>backup</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>total_lines</code>、<code>encoding</code>、<code>has_bom</code>。</p>
+        <p>返回字段：<code>ok</code>、<code>path</code>、<code>created</code>、<code>backup</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>total_lines</code>。</p>
       </div>
 
       <div class="tool" id="tool-run-file">
@@ -497,40 +492,9 @@ data: [DONE]</code></pre></div>
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
           <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>可执行文件或脚本路径：绝对路径、相对工作目录，或 <code>PATH</code> 中的命令名。仅支持 <code>.exe</code>、<code>.bat</code>、<code>.cmd</code>、<code>.py</code>；<code>.py</code> 通过 <code>python.exe -X utf8</code> 执行。</td></tr>
           <tr><td><code>arguments</code></td><td><span class="tag optional">可选</span></td><td>传给程序或脚本的参数字符串，原样传递，默认空。</td></tr>
+          <tr><td><code>timeout</code></td><td><span class="tag optional">可选</span></td><td>执行超时时间（单位秒，范围 1-3600，默认 60 秒）；超时会结束整个进程树并返回 <code>timed_out: true</code>、<code>exit_code: -1</code>。</td></tr>
         </table></div>
-        <p>stdout / stderr 分别最多取 40000 字节，并各自截断为最多 8000 字符（超出时 <code>stdout_truncated</code> / <code>stderr_truncated</code> 为 <code>true</code>）。不内置超时，运行期间可通过清空对话或断开 SSE 中止并结束进程树。返回字段：<code>ok</code>（退出码为 0）、<code>path</code>、<code>arguments</code>、<code>exit_code</code>、<code>stdout</code>、<code>stderr</code>、<code>stdout_truncated</code>、<code>stderr_truncated</code>、<code>duration_ms</code>、<code>working_directory</code>。</p>
-      </div>
-
-      <div class="tool" id="tool-sub-agent">
-        <h3>sub_agent</h3>
-        <p>同步启动一个或多个子 Agent 任务：每个任务在独立的 PowerShell Runspace 中运行一个子 Agent（使用相同模型配置与工具集，不能再次向用户提问）。</p>
-        <div class="table-wrap"><table>
-          <tr><th>参数</th><th>必填</th><th>说明</th></tr>
-          <tr><td><code>tasks</code></td><td><span class="tag optional">二选一</span></td><td>任务指令内容（字符串，或字符串数组；每一项启动一个子 Agent）。</td></tr>
-          <tr><td><code>task_files</code></td><td><span class="tag optional">二选一</span></td><td>任务指令文件路径（字符串或字符串数组），读取文件内容作为任务。</td></tr>
-          <tr><td><code>wait</code></td><td><span class="tag optional">可选</span></td><td>仅支持同步等待（默认 <code>true</code>）；传 <code>false</code> 会返回错误提示改用 <code>wait=true</code>。</td></tr>
-        </table></div>
-        <p>限制：单次最多 16 个任务；全局同时运行的子 Agent 最多 8 个；嵌套深度上限 3 层。返回结构：</p>
-        <div class="code-wrap" data-lang="json"><pre><code>{
-  "ok": true,
-  "mode": "sync",
-  "total": 1,
-  "succeeded": 1,
-  "failed": 0,
-  "results": [
-    {
-      "job_id": "sub-ac026de2-1",
-      "index": 1,
-      "task_preview": "简单任务的前 120 个字符...",
-      "status": "completed",
-      "ok": true,
-      "output": "子任务输出",
-      "error": "",
-      "elapsed_ms": 1234,
-      "tool_calls": 0
-    }
-  ]
-}</code></pre></div>
+        <p>stdout / stderr 分别最多取 40000 字节，并各自截断为最多 8000 字符。超时或清空对话 / 断开 SSE 时结束进程树。返回字段：<code>ok</code>（退出码为 0 且未超时）、<code>path</code>、<code>arguments</code>、<code>exit_code</code>、<code>timed_out</code>、<code>stdout</code>、<code>stderr</code>、<code>duration_ms</code>、<code>working_directory</code>，超时额外返回 <code>error</code>。</p>
       </div>
 
       <div class="tool" id="tool-ask-user">
@@ -550,11 +514,10 @@ data: [DONE]</code></pre></div>
       <h2>限制与 llm-agent 线上服务的差异</h2>
       <ul>
         <li><strong>无鉴权</strong>：没有 llm-agent 线上页面的密码验证、会话 <code>X-Session-Id</code> 与 <code>/v1/auth/verify</code> 接口；接口仅供本机内嵌页面与本地脚本使用。</li>
-        <li><strong>工具集不同</strong>：用 <code>run_file</code>（.exe / .bat / .cmd / .py）替代线上版的 <code>run_command</code>，并新增同步 <code>sub_agent</code>；<code>read_file</code>（同样仅支持小于 512KB 的文件）/ <code>write_file</code> 支持按行读取、局部替换、原文校验与自动备份。</li>
+        <li><strong>工具集不同</strong>：用 <code>run_file</code>（.exe / .bat / .cmd / .py，支持 <code>timeout</code>）替代线上版的 <code>run_command</code>；其余 <code>read_file</code>（仅支持小于 512KB 的文件）、<code>write_file</code>（覆盖写入、自动备份）、<code>ask_user</code> 的参数与返回结构与 llm-agent 保持一致。</li>
         <li><strong>接口与线上版对齐</strong>：已实现 <code>/api/v1/models</code>、<code>/api/v1/models/{id}</code>、<code>/api/v1/chat/completions</code>（SSE 流式 / 非流式 JSON）、<code>/api/v1/ask_user/answer</code>（含 <code>action: cancel</code>、409/410 语义）、<code>/api/v1/log/view</code>、<code>/api/v1/log/clear</code>；<code>ask_user</code> id 为 64 位小写十六进制，SSE 首帧携带 <code>role</code>，上游返回 usage 时追加 usage 帧；调用日志不写文件，只保存在内存中（最多 100 条，重启清空）；<code>models.json</code> 中 <code>supportsToolCall: false</code> 的模型会被跳过。</li>
-        <li><strong>sub_agent 仅同步</strong>：不支持异步 <code>wait=false</code> 与完成通知（桌面版没有后台通知通道）。</li>
-        <li><strong>run_file 范围</strong>：仅支持 <code>.exe / .bat / .cmd / .py</code>，没有 <code>timeout</code> 参数，输出按 8000 字符截断。</li>
-        <li><strong>界面差异</strong>：页面不显示 Token 用量统计与推理耗时外的性能指标；模型自动切换、错误提示、提问卡片等交互与 llm-agent 页面保持一致。</li>
+        <li><strong>run_file 范围</strong>：仅支持 <code>.exe / .bat / .cmd / .py</code>，支持 <code>timeout</code>（默认 60 秒），输出按 8000 字符截断。</li>
+        <li><strong>界面差异</strong>：页面不显示 Token 用量统计；模型自动切换、错误提示、提问卡片、结束按钮与待发送队列等交互与 llm-agent 页面保持一致。</li>
       </ul>
       <h3>运行与安全</h3>
       <ul>
@@ -571,7 +534,7 @@ data: [DONE]</code></pre></div>
       <h3>在页面内使用</h3>
       <ul>
         <li>顶部工具栏：选择模型、<code>刷新模型</code>（重新读取 <code>models.json</code>）、<code>复制对话</code>（以 JSON 复制全部对话记录到剪贴板）、<code>清空对话</code>（中止当前轮次并清空消息）、<code>API 文档</code>（本页面）。</li>
-        <li>输入框：<code>Enter</code> 发送，<code>Shift + Enter</code> 换行；对话进行中输入的消息会进入待发送队列，可在队列项点击 <code>×</code> 移回输入框。</li>
+        <li>输入框：<code>Enter</code> 发送，<code>Shift + Enter</code> 换行；对话进行中输入的消息会进入待发送队列，队列项支持插队（中断当前回复并优先发送）、编辑（移回输入框）与删除；输入区右侧的红色按钮可结束当前回复。</li>
         <li>消息区：推理过程与工具调用按轮次分组折叠，工具调用展示参数与结果 JSON；Markdown 渲染支持标题、列表、表格、引用、代码高亮与代码块复制。</li>
       </ul>
       <h3>PowerShell 获取模型列表</h3>
@@ -618,7 +581,6 @@ while (true) {
 
 <script>
   (function () {
-    // 代码块添加复制按钮
     document.querySelectorAll('.code-wrap').forEach(function (wrap) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -627,31 +589,15 @@ while (true) {
       button.addEventListener('click', async function () {
         const code = wrap.querySelector('code');
         const text = code ? code.textContent : '';
-        let copied = false;
         try {
           await navigator.clipboard.writeText(text);
-          copied = true;
-        } catch (error) {
-          try {
-            const area = document.createElement('textarea');
-            area.value = text;
-            area.style.position = 'fixed';
-            area.style.opacity = '0';
-            document.body.appendChild(area);
-            area.select();
-            copied = document.execCommand('copy');
-            document.body.removeChild(area);
-          } catch (fallbackError) { copied = false; }
-        }
-        if (copied) {
           button.textContent = '已复制';
           window.setTimeout(function () { button.textContent = '复制'; }, 1500);
-        }
+        } catch (error) {}
       });
       wrap.appendChild(button);
     });
 
-    // 目录高亮当前阅读章节
     const links = Array.from(document.querySelectorAll('#toc a'));
     const sections = links.map(function (link) {
       const id = link.getAttribute('href').slice(1);

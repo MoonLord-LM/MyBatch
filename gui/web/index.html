@@ -59,12 +59,14 @@
       flex: 1; min-width: 0; overflow: hidden; color: #59636e; font-size: 13px;
       text-overflow: ellipsis; white-space: nowrap;
     }
-    .pending-cancel {
+    .pending-cutin, .pending-edit, .pending-delete {
       display: flex; flex: 0 0 auto; align-items: center; justify-content: center;
       width: 24px; height: 24px; padding: 0; color: #7a828d;
-      background: transparent; border: 0; border-radius: 50%; font-size: 19px; line-height: 1;
+      background: transparent; border: 0; border-radius: 50%;
     }
-    .pending-cancel:hover { color: #1f2328; background: #e9edf2; }
+    .pending-cutin svg, .pending-edit svg, .pending-delete svg { width: 14px; height: 14px; }
+    .pending-cutin:hover, .pending-edit:hover { color: #1f2328; background: #e9edf2; }
+    .pending-delete:hover { color: #b3261e; background: #ffebe9; }
     .conversation {
       position: relative; flex: 1 1 auto; min-height: 0;
       overflow-y: auto; padding: 20px 8px; margin-bottom: 10px; background: transparent;
@@ -262,6 +264,17 @@
     .send-button svg { width: 18px; height: 18px; }
     .send-button:hover:not(:disabled) { transform: translateY(-1px); }
     .send-button:disabled { opacity: 1; color: #fff; background: #d8dde5; cursor: not-allowed; }
+    .stop-button {
+      position: absolute; right: 20px; bottom: 58px; display: flex;
+      align-items: center; justify-content: center; width: 38px; height: 38px;
+      min-width: 38px; padding: 0; color: #fff; background: #d93025;
+      border: 0; border-radius: 50%;
+      box-shadow: 0 6px 16px rgba(217, 48, 37, .30);
+      transition: transform .15s, background .15s, box-shadow .15s;
+    }
+    .stop-button[hidden] { display: none; }
+    .stop-button svg { width: 16px; height: 16px; }
+    .stop-button:hover { background: #b3261e; transform: translateY(-1px); box-shadow: 0 8px 18px rgba(179, 38, 30, .34); }
     .sr-only {
       position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
       overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -295,6 +308,9 @@
         <label class="sr-only" for="messageInput">输入消息</label>
         <div class="composer-row">
           <textarea id="messageInput" rows="2" placeholder="输入消息…" autocomplete="off"></textarea>
+          <button class="stop-button" id="stopButton" type="button" aria-label="结束" title="结束" hidden>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"></rect></svg>
+          </button>
           <button class="send-button" id="sendButton" type="submit" aria-label="发送" title="发送" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"></path></svg>
           </button>
@@ -315,6 +331,8 @@
     const modelsUrl = new URL(apiBase.href + '/v1/models');
     const completionsUrl = new URL(apiBase.href + '/v1/chat/completions');
     const askAnswerUrl = new URL(apiBase.href + '/v1/ask_user/answer');
+    const INTERRUPTED_REPLY = '<用户消息插队，请求处理中断>';
+    const STOPPED_REPLY = '<用户手动结束，请求处理中断>';
     const $ = function (id) { return document.getElementById(id); };
     const markdownEngine = window.markdownit({ html: true, linkify: true, breaks: true });
 
@@ -379,6 +397,7 @@
     const formEl = $('chatForm');
     const inputEl = $('messageInput');
     const sendEl = $('sendButton');
+    const stopEl = $('stopButton');
 
     copyEl.style.minWidth = copyEl.offsetWidth + 'px';
 
@@ -393,11 +412,15 @@
     let sending = false;
     let activeController = null;
     let sessionId = 0;
+    let followBottom = true;
+    let stopRequested = false;
+    let lastAbortReply = INTERRUPTED_REPLY;
 
     function updateControls() {
       sendEl.disabled = loadingModels || models.length === 0 || !inputEl.value.trim();
       modelEl.disabled = loadingModels || sending || models.length === 0;
       reloadEl.disabled = loadingModels || sending;
+      stopEl.hidden = !sending;
 
       panelEl.setAttribute('aria-busy', sending ? 'true' : 'false');
     }
@@ -426,6 +449,7 @@
 
     function renderWelcome() {
       viewEl.textContent = '';
+      followBottom = true;
       const welcome = document.createElement('div');
       welcome.className = 'welcome';
       const title = document.createElement('strong');
@@ -445,11 +469,23 @@
       viewEl.appendChild(welcome);
     }
 
+    function isNearBottom() {
+      return viewEl.scrollHeight - viewEl.scrollTop - viewEl.clientHeight <= 12;
+    }
+
     function scrollToBottom() {
+      if (!followBottom) return;
       viewEl.scrollTop = viewEl.scrollHeight;
     }
 
+    viewEl.addEventListener('scroll', function () {
+      followBottom = isNearBottom();
+    }, { passive: true });
+
     function addMessage(role, text) {
+      if (role === 'user') {
+        followBottom = true;
+      }
       const item = document.createElement('article');
       item.className = 'message ' + role;
       item.setAttribute('aria-label', role === 'user' ? '用户消息' : '助手回复');
@@ -474,19 +510,9 @@
       return finished ? timeText + '  总耗时 ' + formatDuration(Date.now() - replyView.requestStartedAt.getTime()) : timeText;
     }
 
-    function foldFinishedProcess(replyView) {
-      replyView.steps.forEach(function (step) {
-        if (step.reasoning) step.reasoning.details.open = false;
-      });
-      replyView.toolBlocks.forEach(function (tools) {
-        tools.details.open = false;
-      });
-      if (replyView.currentToolBlock) replyView.currentToolBlock.details.open = false;
-    }
-
     function ensureOpenStep(replyView) {
       if (replyView.currentStep && !replyView.currentStep.closed) return replyView.currentStep;
-      if (replyView.steps.length > 0) foldFinishedProcess(replyView);
+      if (replyView.steps.length > 0) closeProcessBlocks(replyView);
       const step = { reasoning: null, content: null, closed: false };
       replyView.steps.push(step);
       replyView.currentStep = step;
@@ -874,12 +900,16 @@
     function addNoticeBubble(text, beforeEl) {
       const item = document.createElement('article');
       item.className = 'message assistant message-notice';
-      item.setAttribute('aria-label', '切换提示');
+      item.setAttribute('aria-label', '提示');
       const content = document.createElement('div');
       content.className = 'message-content';
       content.textContent = text;
       item.appendChild(content);
-      beforeEl.parentNode.insertBefore(item, beforeEl);
+      if (beforeEl && beforeEl.parentNode) {
+        beforeEl.parentNode.insertBefore(item, beforeEl);
+      } else {
+        viewEl.appendChild(item);
+      }
       scrollToBottom();
     }
 
@@ -900,13 +930,37 @@
         text.textContent = entry.text;
         text.title = entry.text;
 
-        const cancel = document.createElement('button');
-        cancel.type = 'button';
-        cancel.className = 'pending-cancel';
-        cancel.textContent = '×';
-        cancel.title = '移回输入框';
-        cancel.setAttribute('aria-label', '将等待消息移回输入框');
-        cancel.addEventListener('click', function () {
+        const cutin = document.createElement('button');
+        cutin.type = 'button';
+        cutin.className = 'pending-cutin';
+        cutin.title = '插队';
+        cutin.setAttribute('aria-label', '插队');
+        cutin.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"></path></svg>';
+        cutin.addEventListener('click', function () {
+          const index = pendingMessages.indexOf(entry);
+          if (index < 0) return;
+          const chosen = pendingMessages.splice(index, 1)[0];
+          if (!sending) {
+            renderPendingMessages();
+            processMessageQueue(chosen.text);
+            return;
+          }
+          pendingMessages.unshift(chosen);
+          renderPendingMessages();
+          stopRequested = false;
+          lastAbortReply = INTERRUPTED_REPLY;
+          if (activeController) {
+            activeController.abort();
+          }
+        });
+
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'pending-edit';
+        edit.title = '编辑';
+        edit.setAttribute('aria-label', '编辑');
+        edit.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg>';
+        edit.addEventListener('click', function () {
           const index = pendingMessages.indexOf(entry);
           if (index < 0) return;
           const restored = pendingMessages.splice(index, 1)[0];
@@ -917,8 +971,23 @@
           inputEl.focus();
         });
 
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'pending-delete';
+        removeBtn.title = '删除';
+        removeBtn.setAttribute('aria-label', '删除');
+        removeBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>';
+        removeBtn.addEventListener('click', function () {
+          const index = pendingMessages.indexOf(entry);
+          if (index < 0) return;
+          pendingMessages.splice(index, 1);
+          renderPendingMessages();
+        });
+
         row.appendChild(text);
-        row.appendChild(cancel);
+        row.appendChild(cutin);
+        row.appendChild(edit);
+        row.appendChild(removeBtn);
         pendingQueueEl.appendChild(row);
       });
     }
@@ -1019,7 +1088,9 @@
     function extractResponseText(payload) {
       if (payload && payload.error) {
         const error = payload.error;
-        throw new Error(error.message || error.type || error.code || '模型返回错误');
+        const requestError = new Error(typeof error === 'string' ? error : (error.message || error.type || error.code || JSON.stringify(error)));
+        requestError.responseBody = typeof error === 'string' ? error : JSON.stringify(error, null, 4);
+        throw requestError;
       }
       const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
       if (!choice) return '';
@@ -1098,10 +1169,39 @@
         return (reasoning != null && contentText(reasoning) !== '') || (update.content != null && contentText(update.content) !== '');
       }
 
+      function applyCompletePayload(raw) {
+        const payload = JSON.parse(raw);
+        if (payload && payload.error) extractResponseText(payload);
+        const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
+        const message = choice && (choice.message || choice.delta) ? (choice.message || choice.delta) : {};
+        const payloadTrace = payload && Array.isArray(payload.agent_trace) ? payload.agent_trace : [];
+        if (payloadTrace.length) reconcileTrace(replyView, payloadTrace);
+        appendMessageDelta(message);
+        return {
+          text: collectAnswerText(replyView),
+          finishReason: choice && choice.finish_reason ? choice.finish_reason : '',
+          trace: payloadTrace
+        };
+      }
+
+      if (!response.body || !response.body.getReader) {
+        const raw = await response.text();
+        try { return applyCompletePayload(raw); }
+        catch (error) {
+          if (error instanceof SyntaxError) {
+            appendContent(replyView, raw.trim());
+            return { text: collectAnswerText(replyView), finishReason: '', trace: [] };
+          }
+          throw error;
+        }
+      }
+
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
+      let rawBody = '';
       let dataLines = [];
+      let sawData = false;
       let finishReason = '';
       let trace = [];
 
@@ -1142,22 +1242,39 @@
           }
           return;
         }
-        if (line.indexOf('data:') === 0) dataLines.push(line.slice(5).replace(/^ /, ''));
+        if (line.indexOf('data:') === 0) {
+          sawData = true;
+          dataLines.push(line.slice(5).replace(/^ /, ''));
+        }
       }
 
       while (true) {
         const result = await reader.read();
         if (result.done) break;
-        buffer += decoder.decode(result.value, { stream: true });
+        const chunk = decoder.decode(result.value, { stream: true });
+        rawBody += chunk;
+        buffer += chunk;
         buffer = buffer.replace(/\r\n/g, '\n');
         const lines = buffer.split('\n');
         buffer = lines.pop();
         lines.forEach(processLine);
       }
-      buffer += decoder.decode();
+      const last = decoder.decode();
+      rawBody += last;
+      buffer += last;
       buffer = buffer.replace(/\r\n/g, '\n');
       if (buffer) processLine(buffer);
       if (dataLines.length) handleEvent(dataLines.join('\n'));
+
+      if (!sawData) {
+        try {
+          const result = applyCompletePayload(rawBody);
+          return { text: result.text, finishReason: result.finishReason || finishReason, trace: result.trace.length ? result.trace : trace };
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          appendContent(replyView, rawBody.trim());
+        }
+      }
       return { text: collectAnswerText(replyView), finishReason: finishReason, trace: trace };
     }
 
@@ -1314,7 +1431,29 @@
         modelEl.value = result.model.id;
       } catch (error) {
         if (messageSession !== sessionId) return;
-        if (error && error.name === 'AbortError') return;
+        if (error && error.name === 'AbortError') {
+          const interruptedReply = lastAbortReply;
+          lastAbortReply = INTERRUPTED_REPLY;
+          messages.push({ role: 'assistant', content: interruptedReply });
+          conversationRecords.push({
+            '用户输入': text,
+            '模型名称': replyView.modelLabel,
+            '模型回复': interruptedReply
+          });
+          askQueueEl.querySelectorAll('.ask-close').forEach(function (button) {
+            button.click();
+          });
+          removePlaceholder(replyView);
+          closeProcessBlocks(replyView);
+          if (!assistant.item.hidden) {
+            const hasBlocks = Array.from(assistant.item.children).some(function (el) {
+              return el !== replyView.modelMeta;
+            });
+            if (!hasBlocks) assistant.item.hidden = true;
+          }
+          addNoticeBubble(interruptedReply, null);
+          return;
+        }
         if (messages.length && messages[messages.length - 1].role === 'user') messages.pop();
         removePlaceholder(replyView);
         if (!assistant.item.hidden) {
@@ -1335,12 +1474,15 @@
     async function processMessageQueue(firstText) {
       const currentSession = sessionId;
       let currentText = firstText;
+      stopRequested = false;
+      lastAbortReply = INTERRUPTED_REPLY;
       sending = true;
       updateControls();
       try {
         while (currentText && currentSession === sessionId) {
           await sendMessage(currentText);
           if (currentSession !== sessionId) break;
+          if (stopRequested) break;
           const next = pendingMessages.shift();
           renderPendingMessages();
           currentText = next ? next.text : '';
@@ -1372,6 +1514,15 @@
       }
       processMessageQueue(text);
     }
+
+    stopEl.addEventListener('click', function () {
+      if (!sending) return;
+      stopRequested = true;
+      lastAbortReply = STOPPED_REPLY;
+      if (activeController) {
+        activeController.abort();
+      }
+    });
 
     reloadEl.addEventListener('click', loadModels);
 
