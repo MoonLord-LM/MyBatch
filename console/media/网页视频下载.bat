@@ -284,20 +284,19 @@ exit /b 0
         )
     )
 
-    REM 删除多余的引号和空格
+    REM 删除多余的引号
     set "input=!input:"=!"
-    set "input=!input: =!"
     if "!input!"=="" (
         echo 输入不能为空，请重新输入
         echo.
         goto main_loop
     )
 
-    REM 检查是否是有效的文件路径
+    REM 判断是文件路径还是视频链接
     if exist "!input!" (
         call :download_video_list "!input!"
     ) else (
-        REM 如果不是文件路径，则校验 URL 并下载
+        set "input=!input: =!"
         call :download_video "!input!"
     )
     set "input="
