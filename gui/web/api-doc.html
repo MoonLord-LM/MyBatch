@@ -232,7 +232,7 @@
       </div>
 
       <div class="tool" id="tool-run-file">
-        <h3>run_file</h3>
+        <h3>run_command</h3>
         <p>执行本地可执行文件或脚本，返回退出码与输出；工作目录为当前 Agent 工作目录，不弹出窗口。</p>
         <div class="table-wrap"><table>
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
@@ -278,7 +278,7 @@ Invoke-RestMethod -Uri "$base/api/v1/models" | ConvertTo-Json -Depth 5</code></p
       <h2>限制说明</h2>
       <ul>
         <li>仅监听 <code>127.0.0.1</code> 随机端口且无鉴权，请勿暴露到公网或做端口转发。</li>
-        <li>工具用 <code>run_file</code> 替代线上版的 <code>run_command</code>，仅支持 <code>.exe</code> / <code>.bat</code> / <code>.cmd</code> / <code>.py</code>。</li>
+        <li>工具名为 <code>run_command</code>，仅支持 <code>.exe</code> / <code>.bat</code> / <code>.cmd</code> / <code>.py</code>。</li>
         <li>清空对话、刷新页面或关闭窗口会中止当前请求，执行中的子进程会被结束。</li>
       </ul>
     </section>

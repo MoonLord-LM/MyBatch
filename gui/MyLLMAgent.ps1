@@ -87,7 +87,7 @@ function Stop-AgentProcessTree { param([Diagnostics.Process]$Process)
     try { if (-not $Process.HasExited) { $Process.Kill() } } catch { }
 }
 
-function Invoke-RunFile-Tool { param($Arguments, [hashtable]$Config)
+function Invoke-RunCommand-Tool { param($Arguments, [hashtable]$Config)
     $rawPath = [string]$Arguments['path']
     if ([string]::IsNullOrWhiteSpace($rawPath)) { return [ordered]@{ ok = $false; error = '缺少必填参数: path' } }
     $workDir = [string]$Config['workingDirectory']
@@ -331,7 +331,7 @@ function Get-AgentToolDefinitions {
         & $tool 'read_file' '读取文本文件，返回文件内容、文件大小、修改时间。' ([ordered]@{ path = & $p 'string' '读取文件路径（相对工作目录，或绝对路径，文件必须小于 512KB）' }) @('path')
         & $tool 'write_file' '写入文本文件，文件不存在则创建，已存在则覆盖全部内容。' ([ordered]@{
             path = & $p 'string' '写入文件路径（相对工作目录，或绝对路径）'; content = & $p 'string' '要写入的文本内容（UTF-8 编码，\n 换行符）' }) @('path', 'content')
-        & $tool 'run_file' '执行本地程序或脚本（仅支持 .exe / .bat / .cmd / .py），返回退出码、stdout、stderr、耗时和是否超时。' ([ordered]@{
+        & $tool 'run_command' '执行本地程序或脚本（仅支持 .exe / .bat / .cmd / .py），返回退出码、stdout、stderr、耗时和是否超时。' ([ordered]@{
             path = & $p 'string' '可执行文件或脚本路径（绝对路径、相对工作目录，或 PATH 中的命令名）'; arguments = & $p 'string' '传给程序或脚本的参数字符串，默认空'
             timeout = [ordered]@{ type = 'integer'; description = '执行超时时间（单位秒，范围 1-3600，默认 60 秒）'; minimum = 1; maximum = 3600 } }) @('path')
         & $tool 'ask_user' '向用户提问并等待回答，用户可以从提供的选项列表中选择。' ([ordered]@{
@@ -341,15 +341,20 @@ function Get-AgentToolDefinitions {
 
 function Get-AgentSystemPrompt { param([hashtable]$Config)
     return @"
-你是一个 LLM Agent 智能助手，可以调用工具完成任务。
-可用工具：read_file（读取文件）、write_file（写入文件）、run_file（执行文件）、ask_user（询问用户）。
-需要用户确认或补充信息时，使用 ask_user 提问，不要替用户做重要的选择。
-最终回答使用用户提问相同的语言。
+你是一个 LLM Agent 智能助手，可以调用 LLM 工具完成任务。
+可用工具：read_file（读取文件）、write_file（写入文件）、run_command（执行文件）、ask_user（询问用户）。
+为了完成复杂的任务：可以组合使用这些工具，可以尝试使用系统内的各种命令、软件、组件等，可以尝试编写 batch、powershell、python 脚本等，可以尝试访问互联网获取需要的数据或软件等。
+需要用户确认方案或补充信息时，使用 ask_user 提问，不要替用户做重要的选择。
+最终回答时，使用和用户提问相同的语言。
 
-当前时间：$([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss'))
+当前日期：$([DateTime]::Now.ToString('yyyy-MM-dd'))
 操作系统：$([Environment]::OSVersion.VersionString)
 工作目录：$([string]$Config['workingDirectory'])
-当前编码：chcp $([Console]::OutputEncoding.CodePage)
+临时文件夹：$([IO.Path]::GetTempPath())
+控制台编码：chcp $([Console]::OutputEncoding.CodePage)
+
+按 LLM Agent 的设计，目前每轮对话，只保留用户消息和最终 assistant 正文（含 reasoning_content）
+在每次返回正文回复时，可以简单总结一下之前调用过哪些工具，拿到过什么结果
 
 需要注意，后续的所有操作，都必须严格按照以下规范执行，除非得到用户的额外确认和明确同意：
 1. 只允许在当前工程所在文件夹和系统临时文件夹内新增、修改、删除文件，禁止直接访问其它文件夹的文件
@@ -393,7 +398,7 @@ function Invoke-AgentTool { param([string]$Name, $Arguments, [hashtable]$Config,
         switch ($Name) {
             'read_file' { return (Read-File-Tool $Arguments $Config) }
             'write_file' { return (Write-File-Tool $Arguments $Config) }
-            'run_file' { return (Invoke-RunFile-Tool $Arguments $Config) }
+            'run_command' { return (Invoke-RunCommand-Tool $Arguments $Config) }
             'ask_user' { return (Invoke-AskUserTool $Arguments $Config $AskStore) }
             default { return [ordered]@{ ok = $false; error = "未知工具: $Name" } }
         }
