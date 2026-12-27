@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyLLMAgent</title>
+<link rel="stylesheet" href="../vendor/highlight.min.css">
+<style>
+  :root { color-scheme: light; }
+  html, body, *::before, *::after { font-family: "Microsoft YaHei UI", sans-serif; }
+  pre, code, kbd, samp, tt {
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    font-variant-ligatures: none;
+  }
+  body { margin: 0; background: #ffffff; color: #1f2328; font-size: 14px; }
+  .wrap { box-sizing: content-box; max-width: 900px; margin: 0 auto; padding: 30px 24px 48px; }
+  .markdown-body {
+    --color-canvas-default: #ffffff;
+    --color-canvas-subtle: #f6f8fa;
+    --color-border-default: #d1d9e0;
+    --color-border-muted: #d8dee4;
+    --color-fg-default: #1f2328;
+    --color-fg-muted: #59636e;
+    --color-accent-fg: #0969da;
+    --color-neutral-muted: rgba(175, 184, 193, 0.2);
+    box-sizing: border-box;
+    color: var(--color-fg-default);
+    font-size: 14px;
+    line-height: 1.6;
+    word-wrap: break-word;
+  }
+  .markdown-body * { box-sizing: border-box; }
+  .markdown-body > *:first-child { margin-top: 0 !important; }
+  .markdown-body > *:last-child { margin-bottom: 0 !important; }
+  .markdown-body a { color: var(--color-accent-fg); text-decoration: none; }
+  .markdown-body a:hover { text-decoration: underline; }
+  .markdown-body h1, .markdown-body h2, .markdown-body h3,
+  .markdown-body h4, .markdown-body h5, .markdown-body h6 {
+    margin: 24px 0 16px; font-weight: 600; line-height: 1.25;
+  }
+  .markdown-body h1 { font-size: 28px; padding-bottom: .3em; border-bottom: 1px solid var(--color-border-muted); }
+  .markdown-body h2 { font-size: 24px; padding-bottom: .3em; border-bottom: 1px solid var(--color-border-muted); }
+  .markdown-body h3 { font-size: 20px; }
+  .markdown-body h4 { font-size: 16px; }
+  .markdown-body p { margin: 0 0 16px; }
+  .markdown-body ul, .markdown-body ol { margin: 0 0 16px; padding-left: 2em; }
+  .markdown-body li { margin: .25em 0; }
+  .markdown-body li::marker { color: var(--color-fg-muted); }
+  .markdown-body code {
+    font-size: 14px; padding: .2em .4em; border-radius: 6px;
+    background-color: var(--color-neutral-muted);
+  }
+  .markdown-body pre {
+    margin: 0 0 16px; padding: 16px; overflow: auto;
+    font-size: 14px; line-height: 1.45; border-radius: 6px;
+    background-color: var(--color-canvas-subtle);
+    border: 1px solid var(--color-border-muted);
+  }
+  .markdown-body pre code {
+    display: block; padding: 0; font-size: 14px;
+    background-color: transparent; border: 0; border-radius: 0;
+    overflow-x: auto; white-space: pre;
+  }
+  .markdown-body pre code.hljs { background: transparent; padding: 0; }
+  .markdown-body .code-block { position: relative; margin: 0 0 16px; }
+  .markdown-body .code-block > pre { margin: 0; }
+  .copy-code-btn {
+    position: absolute; top: 8px; right: 8px; z-index: 1;
+    padding: 4px 8px; font-size: 12px; line-height: 18px;
+    color: var(--color-fg-muted); background: var(--color-canvas-default);
+    border: 1px solid var(--color-border-default); border-radius: 6px;
+    cursor: pointer; opacity: 0; pointer-events: none;
+    transition: opacity .15s, color .15s, border-color .15s;
+  }
+  .code-block:hover .copy-code-btn,
+  .copy-code-btn:focus-visible,
+  .copy-code-btn.copied,
+  .copy-code-btn.failed { opacity: 1; pointer-events: auto; }
+  @media (hover: none) { .copy-code-btn { opacity: 1; pointer-events: auto; } }
+  .copy-code-btn:hover { color: var(--color-accent-fg); border-color: var(--color-accent-fg); }
+  .copy-code-btn.copied { color: #1a7f37; border-color: #1a7f37; }
+  .copy-code-btn.failed { color: #b3261e; border-color: #b3261e; }
+  .markdown-body table {
+    border-collapse: collapse; display: block; width: max-content;
+    max-width: 100%; margin: 0 0 16px; overflow: auto;
+  }
+  .markdown-body table th, .markdown-body table td {
+    border: 1px solid var(--color-border-default); padding: 6px 13px;
+  }
+  .markdown-body table th { font-weight: 600; background-color: var(--color-canvas-subtle); }
+  .markdown-body table tr:nth-child(2n) { background-color: var(--color-canvas-subtle); }
+  @media (max-width: 640px) {
+    .wrap { padding: 20px 14px 36px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+<article class="markdown-body">
+<h1>MyLLMAgent</h1>
+<h2>MyLLMAgent 本地 API 服务</h2>
+<p>基于本地模型配置，加入系统提示词和工具调用支持，实现简单的 LLM Agent 服务<br>
+可用工具：读取文件 <code>read_file</code>、写入文件 <code>write_file</code>、执行命令 <code>run_command</code>、询问用户 <code>ask_user</code><br>
+查看源代码：<a href="https://github.com/MoonLord-LM/MyBatch/blob/master/gui/MyLLMAgent.ps1" target="_blank" rel="noopener">MyLLMAgent.ps1</a></p>
+<h3>1. API 清单</h3>
+<table>
+<thead>
+<tr>
+<th>URL</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1</td>
+<td>配置地址</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/models</td>
+<td>查看模型列表</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/models/&lt;id&gt;</td>
+<td>查看模型信息</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/chat/completions</td>
+<td>POST 调用模型</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/log/view</td>
+<td>查看调用日志</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/log/clear</td>
+<td>清空调用日志</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/ask_user/answer</td>
+<td>POST 提交回复</td>
+</tr>
+</tbody>
+</table>
+<h3>2. 工具清单</h3>
+<h4>2.1 工具调用参数：</h4>
+<table>
+<thead>
+<tr>
+<th>工具</th>
+<th>参数</th>
+<th>类型</th>
+<th>必填</th>
+<th>说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>read_file</code></td>
+<td><code>path</code></td>
+<td>文本</td>
+<td>是</td>
+<td>读取文件路径（相对工作目录，或绝对路径，文件必须小于 512KB）</td>
+</tr>
+<tr>
+<td><code>write_file</code></td>
+<td><code>path</code></td>
+<td>文本</td>
+<td>是</td>
+<td>写入文件路径（相对工作目录，或绝对路径）</td>
+</tr>
+<tr>
+<td></td>
+<td><code>content</code></td>
+<td>文本</td>
+<td>是</td>
+<td>要写入的文本内容（UTF-8 编码）</td>
+</tr>
+<tr>
+<td><code>run_command</code></td>
+<td><code>path</code></td>
+<td>文本</td>
+<td>是</td>
+<td>可执行文件或脚本路径（绝对路径、相对工作目录，或 PATH 中的命令名）</td>
+</tr>
+<tr>
+<td></td>
+<td><code>arguments</code></td>
+<td>文本</td>
+<td>否</td>
+<td>传给程序或脚本的参数字符串，默认空</td>
+</tr>
+<tr>
+<td></td>
+<td><code>timeout</code></td>
+<td>整数</td>
+<td>否</td>
+<td>执行超时时间（单位秒，范围 1-3600，默认 60 秒）</td>
+</tr>
+<tr>
+<td><code>ask_user</code></td>
+<td><code>question</code></td>
+<td>文本</td>
+<td>是</td>
+<td>要向用户提出的问题</td>
+</tr>
+<tr>
+<td></td>
+<td><code>options</code></td>
+<td>数组</td>
+<td>否</td>
+<td>提供的选项列表（文本数组，用户可以手动输入或不选）</td>
+</tr>
+</tbody>
+</table>
+<h4>2.2 工具返回字段：</h4>
+<p><strong>通用</strong>：</p>
+<ul>
+<li>成功：{ ok=true, cost_time_ms }</li>
+<li>失败：{ ok=false, error_message, cost_time_ms }</li>
+</ul>
+<p><strong>read_file</strong>：</p>
+<ul>
+<li>成功：{ path, size_bytes, modified_time, total_lines, content }</li>
+<li>失败：{ path, size_bytes, modified_time, is_binary }</li>
+</ul>
+<p><strong>write_file</strong>：</p>
+<ul>
+<li>成功：{ path, size_bytes, modified_time, total_lines, created=true }</li>
+<li>成功：{ path, size_bytes, modified_time, total_lines, created=false, backup_path }</li>
+<li>失败：{ path }</li>
+</ul>
+<p><strong>run_command</strong>：</p>
+<ul>
+<li>成功：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout, stderr }</li>
+<li>失败：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout, stderr }</li>
+<li>超时：{ path, arguments, exit_code=-1, timed_out=true, working_directory, run_time_ms, stdout, stderr, error_message }</li>
+</ul>
+<p><strong>ask_user</strong>：</p>
+<ul>
+<li>成功：{ answer }</li>
+<li>失败：{ }</li>
+</ul>
+<h3>3. 提示词清单</h3>
+<h4>3.1 系统提示词</h4>
+<pre><code>你是一个 LLM Agent 智能助手，可以调用工具完成任务。
+可用工具：read_file（读取文件）、write_file（写入文件）、run_command（执行本地程序或脚本）、ask_user（询问用户）。
+需要用户确认同意或补充信息时，使用 ask_user 提问，不要替用户做重要的选择；关键信息或命令结果使用工具确认，不要凭空猜测；最终回答使用和用户提问相同的语言。
+可以组合使用工具，编写脚本（batch / powershell / python）或访问互联网完成任务。
+
+当前日期：`{date}`
+操作系统：`{system}`
+工作目录：`{workspace}`
+临时文件夹：`{temp}`
+
+以下规范必须遵守（除非用户明确同意）：
+1. 只允许在当前工程所在文件夹和系统临时文件夹内新增、修改、删除文件，禁止直接访问其它文件夹的文件
+2. 禁止执行关机、重启操作，禁止关停重要的应用程序或系统服务
+3. 禁止修改当前工程的代码记录（如 Git Commit、Revert 等）
+</code></pre>
+<h4>3.2 工具描述（发送给模型）</h4>
+<table>
+<thead>
+<tr>
+<th>工具</th>
+<th>说明</th>
+<th>参数</th>
+<th>参数说明</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>read_file</code></td>
+<td>读取文本文件，返回文件内容、大小、修改时间、行数。</td>
+<td><code>path</code></td>
+<td>读取文件路径（相对工作目录，或绝对路径，文件必须小于 512KB）</td>
+</tr>
+<tr>
+<td><code>write_file</code></td>
+<td>写入文本文件，文件不存在则创建，已存在则覆盖全部内容。</td>
+<td><code>path</code></td>
+<td>写入文件路径（相对工作目录，或绝对路径）</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>content</code></td>
+<td>要写入的文本内容（UTF-8 编码）</td>
+</tr>
+<tr>
+<td><code>run_command</code></td>
+<td>执行本地程序或脚本文件（仅支持 .exe / .bat / .cmd / .py），返回退出码、stdout、stderr、耗时和是否超时。</td>
+<td><code>path</code></td>
+<td>可执行文件或脚本路径（绝对路径、相对工作目录，或 PATH 中的命令名）</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>arguments</code></td>
+<td>传给程序或脚本的参数字符串，默认空</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>timeout</code></td>
+<td>执行超时时间（单位秒，范围 1-3600，默认 60 秒）</td>
+</tr>
+<tr>
+<td><code>ask_user</code></td>
+<td>向用户提问并等待回答，用户可以从提供的选项列表中选择。</td>
+<td><code>question</code></td>
+<td>要向用户提出的问题</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>options</code></td>
+<td>提供的选项列表（文本数组，用户可以手动输入或不选）</td>
+</tr>
+</tbody>
+</table>
+<h4>3.3 工具执行错误（返回给模型）</h4>
+<p><strong>通用</strong>：</p>
+<ul>
+<li>工具参数不是合法的 JSON 对象</li>
+<li>未知工具: {name}</li>
+<li>缺少必填参数: {param}</li>
+<li>工具 {name} 执行异常: {message}</li>
+</ul>
+<p><strong>read_file</strong>：</p>
+<ul>
+<li>目标是目录，不是文件</li>
+<li>文件不存在</li>
+<li>文件过大: {size} 字节，仅支持读取小于 512KB 的文件</li>
+<li>文件读取失败</li>
+<li>目标是二进制文件，不支持按文本读取</li>
+</ul>
+<p><strong>write_file</strong>：</p>
+<ul>
+<li>目标是目录，不能写入文件</li>
+<li>备份失败，未写入文件</li>
+<li>文件写入失败: {message}</li>
+</ul>
+<p><strong>run_command</strong>：</p>
+<ul>
+<li>文件不存在: {path}</li>
+<li>不支持的文件类型: {ext}（仅支持 .exe / .bat / .cmd / .py）</li>
+<li>timeout 必须是 1-3600 的整数，当前值: {timeout}</li>
+<li>启动进程失败: {message}</li>
+<li>执行超时: {timeout} 秒，进程已终止</li>
+</ul>
+<p><strong>ask_user</strong>：</p>
+<ul>
+<li>options 必须是字符串数组</li>
+<li>当前非流式请求，不支持向用户提问，请自行决定并说明</li>
+<li>提问保存失败</li>
+<li>用户已取消回答</li>
+<li>等待用户回答超时</li>
+</ul>
+</article>
+</div>
+<script src="../vendor/highlight.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  function legacyCopy(text) {
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.left = '-9999px';
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (error) {}
+    area.remove();
+    return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).catch(function () { return legacyCopy(text); });
+    }
+    return legacyCopy(text);
+  }
+  function attach(pre) {
+    if (pre.dataset.copyCodeReady) return;
+    var target = pre.querySelector('code') || pre;
+    var wrapper = document.createElement('div');
+    wrapper.className = 'code-block';
+    pre.parentNode.insertBefore(wrapper, pre);
+    wrapper.appendChild(pre);
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'copy-code-btn';
+    button.textContent = '复制';
+    button.title = '复制代码到剪贴板';
+    button.setAttribute('aria-label', '复制代码到剪贴板');
+    var timer;
+    button.addEventListener('click', function () {
+      copyText(target.textContent).then(function () {
+        button.textContent = '已复制';
+        button.className = 'copy-code-btn copied';
+      }, function () {
+        button.textContent = '复制失败';
+        button.className = 'copy-code-btn failed';
+      }).then(function () {
+        clearTimeout(timer);
+        timer = window.setTimeout(function () {
+          button.textContent = '复制';
+          button.className = 'copy-code-btn';
+        }, 1600);
+      });
+    });
+    wrapper.appendChild(button);
+    pre.dataset.copyCodeReady = '1';
+  }
+  document.addEventListener('DOMContentLoaded', function () {
+    if (window.hljs) {
+      document.querySelectorAll('.markdown-body pre code').forEach(function (el) {
+        try { hljs.highlightElement(el); } catch (error) {}
+      });
+    }
+    document.querySelectorAll('.markdown-body pre').forEach(attach);
+  });
+})();
+</script>
+</body>
+</html>
