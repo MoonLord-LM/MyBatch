@@ -196,152 +196,151 @@ for %%i in ("!input_file!") do (
 
     REM 方式一：压缩为 gzip 格式，转换为 Base64 编码（仅单文件）
     if "!is_multi_file!"=="0" (
-    set "temp_gzip=%temp%\MyBatch_%random%_%random%_%random%_%random%.gz"
-    if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-    if "!seven_zip!"=="" (
-        echo 压缩方式：使用 PowerShell 内置的 GZipStream 压缩
+        set "temp_gzip=%temp%\MyBatch_%random%_%random%_%random%_%random%.gz"
+        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+        if "!seven_zip!"=="" (
+            echo 压缩方式：使用 PowerShell 内置的 GZipStream 压缩
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "Add-Type -AssemblyName System.IO.Compression;" ^
+                "$rawBytes = [System.IO.File]::ReadAllBytes($env:input_file);" ^
+                "$memStream = New-Object System.IO.MemoryStream;" ^
+                "$mode = [System.IO.Compression.CompressionMode]::Compress;" ^
+                "$gzipStream = New-Object System.IO.Compression.GzipStream($memStream, $mode);" ^
+                "$gzipStream.Write($rawBytes, 0, $rawBytes.Length);" ^
+                "$gzipStream.Close();" ^
+                "$bytes = $memStream.ToArray();" ^
+                "$memStream.Close();" ^
+                "[System.IO.File]::WriteAllBytes($env:temp_gzip, $bytes);"
+            if !errorlevel! neq 0 (
+                echo 错误：压缩失败："!input_file!"
+                echo.
+                if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+                pause
+                exit /b 1
+            )
+        ) else (
+            echo 压缩方式：使用 7-Zip 压缩 gzip 格式
+            "!seven_zip!" a -tgzip -mx=9 -mmt=on -mtc=off -mtm=off -mta=off -si"!file_name_ext!" "!temp_gzip!" < "!input_file!" >nul
+            if !errorlevel! neq 0 (
+                echo 错误：压缩失败："!input_file!"
+                echo.
+                if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+                pause
+                exit /b 1
+            )
+        )
+        if not exist "!temp_gzip!" (
+            echo 错误：压缩文件生成失败："!temp_gzip!"
+            echo.
+            pause
+            exit /b 1
+        )
+
+        REM 转换 Base64 编码
+        set "temp_base64=%temp%\MyBatch_%random%_%random%_%random%_%random%.txt" & type nul > "!temp_base64!"
         powershell -NoProfile -Command ^
             "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "Add-Type -AssemblyName System.IO.Compression;" ^
-            "$rawBytes = [System.IO.File]::ReadAllBytes($env:input_file);" ^
-            "$memStream = New-Object System.IO.MemoryStream;" ^
-            "$mode = [System.IO.Compression.CompressionMode]::Compress;" ^
-            "$gzipStream = New-Object System.IO.Compression.GzipStream($memStream, $mode);" ^
-            "$gzipStream.Write($rawBytes, 0, $rawBytes.Length);" ^
-            "$gzipStream.Close();" ^
-            "$bytes = $memStream.ToArray();" ^
-            "$memStream.Close();" ^
-            "[System.IO.File]::WriteAllBytes($env:temp_gzip, $bytes);"
+            "$bytes = [System.IO.File]::ReadAllBytes($env:temp_gzip);" ^
+            "$base64 = [System.Convert]::ToBase64String($bytes);" ^
+            "$list = New-Object System.Collections.Generic.List[string];" ^
+            "for ($i = 0; $i -lt $base64.Length; $i += 64) {" ^
+            "    $length = [System.Math]::Min(64, $base64.Length - $i);" ^
+            "    $list.Add($base64.Substring($i, $length));" ^
+            "};" ^
+            "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
+            "[System.IO.File]::WriteAllLines($env:temp_base64, $list, $utf8NoBOM);"
         if !errorlevel! neq 0 (
-            echo 错误：压缩失败："!input_file!"
+            echo 错误：转换 Base64 编码失败："!input_file!"
+            echo.
+            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
+            pause
+            exit /b 1
+        )
+        if not exist "!temp_base64!" (
+            echo 错误：转换 Base64 编码文件生成失败："!temp_base64!"
             echo.
             if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
             pause
             exit /b 1
         )
-    ) else (
-        echo 压缩方式：使用 7-Zip 压缩 gzip 格式
-        "!seven_zip!" a -tgzip -mx=9 -mmt=on -mtc=off -mtm=off -mta=off -si"!file_name_ext!" "!temp_gzip!" < "!input_file!" >nul
-        if !errorlevel! neq 0 (
-            echo 错误：压缩失败："!input_file!"
+        REM 以最终压缩包的大小和 SHA512 作为释放目录名
+        set "package_file_size="
+        set "package_file_sha512="
+        for /f "tokens=1,2" %%h in ('
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "$sha512 = [System.Security.Cryptography.SHA512]::Create();" ^
+                "$fs = [System.IO.File]::OpenRead($env:temp_gzip);" ^
+                "$size = $fs.Length;" ^
+                "Write-Output ($size.ToString() + ' ' + [System.BitConverter]::ToString($sha512.ComputeHash($fs)).Replace('-', '').ToLowerInvariant());" ^
+                "$fs.Close();"
+        ') do (
+            set "package_file_size=%%h"
+            set "package_file_sha512=%%i"
+        )
+        if "!package_file_sha512!"=="" (
+            echo 错误：计算压缩包 SHA512 哈希值失败："!temp_gzip!"
             echo.
-            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
             pause
             exit /b 1
         )
-    )
-    if not exist "!temp_gzip!" (
-        echo 错误：压缩文件生成失败："!temp_gzip!"
-        echo.
-        pause
-        exit /b 1
-    )
+        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
 
-    REM 转换 Base64 编码
-    set "temp_base64=%temp%\MyBatch_%random%_%random%_%random%_%random%.txt" & type nul > "!temp_base64!"
-    powershell -NoProfile -Command ^
-        "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-        "$bytes = [System.IO.File]::ReadAllBytes($env:temp_gzip);" ^
-        "$base64 = [System.Convert]::ToBase64String($bytes);" ^
-        "$list = New-Object System.Collections.Generic.List[string];" ^
-        "for ($i = 0; $i -lt $base64.Length; $i += 64) {" ^
-        "    $length = [System.Math]::Min(64, $base64.Length - $i);" ^
-        "    $list.Add($base64.Substring($i, $length));" ^
-        "};" ^
-        "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
-        "[System.IO.File]::WriteAllLines($env:temp_base64, $list, $utf8NoBOM);"
-    if !errorlevel! neq 0 (
-        echo 错误：转换 Base64 编码失败："!input_file!"
-        echo.
-        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-        if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
-        pause
-        exit /b 1
-    )
-    if not exist "!temp_base64!" (
-        echo 错误：转换 Base64 编码文件生成失败："!temp_base64!"
-        echo.
-        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-        pause
-        exit /b 1
-    )
-    REM 以最终压缩包的大小和 SHA512 作为释放目录名
-    set "archive_file=!temp_gzip!"
-    set "package_file_size="
-    set "package_file_sha512="
-    for /f "tokens=1,2" %%h in ('
+        REM 提取内嵌代码，使用第 1 段模板
+        set "inner_begin_marker=-----BEGIN BATCH CODE 1-----"
+        set "inner_end_marker=-----END BATCH CODE 1-----"
         powershell -NoProfile -Command ^
             "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "$sha512 = [System.Security.Cryptography.SHA512]::Create();" ^
-            "$fs = [System.IO.File]::OpenRead($env:archive_file);" ^
-            "$size = $fs.Length;" ^
-            "Write-Output ($size.ToString() + ' ' + [System.BitConverter]::ToString($sha512.ComputeHash($fs)).Replace('-', '').ToLowerInvariant());" ^
-            "$fs.Close();"
-    ') do (
-        set "package_file_size=%%h"
-        set "package_file_sha512=%%i"
-    )
-    if "!package_file_sha512!"=="" (
-        echo 错误：计算压缩包 SHA512 哈希值失败："!temp_gzip!"
-        echo.
-        pause
-        exit /b 1
-    )
-    if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            "$lines = Get-Content -Encoding UTF8 -LiteralPath $env:script_path;" ^
+            "$begin = [array]::IndexOf($lines, $env:inner_begin_marker) + 1;" ^
+            "$end = [array]::IndexOf($lines, $env:inner_end_marker);" ^
+            "if ($begin -lt 1 -or $end -lt $begin) {" ^
+            "    Write-Host '错误：未找到内嵌的 bat 代码块' -ForegroundColor Red;" ^
+            "    exit 1;" ^
+            "};" ^
+            "$code = $lines[$begin..($end - 1)];" ^
+            "$safeFileNameExt = $env:file_name_ext.Replace('%%', '%%%%');" ^
+            "for ($i = 0; $i -lt $code.Count; $i++) {" ^
+            "    $code[$i] = $code[$i].Replace($env:origin_file_name_marker, $safeFileNameExt);" ^
+            "    $code[$i] = $code[$i].Replace($env:origin_file_size_marker, $env:file_size);" ^
+            "    $code[$i] = $code[$i].Replace($env:origin_file_sha512_marker, $env:file_sha512);" ^
+            "    $code[$i] = $code[$i].Replace($env:package_file_size_marker, $env:package_file_size);" ^
+            "    $code[$i] = $code[$i].Replace($env:package_file_sha512_marker, $env:package_file_sha512);" ^
+            "};" ^
+            "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
+            "[System.IO.File]::WriteAllLines($env:output_file, $code, $utf8NoBOM);"
+        if !errorlevel! neq 0 (
+            echo 错误：提取内嵌代码失败："!output_file!"
+            echo.
+            if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
+            if exist "!output_file!" ( del /f /q "!output_file!" )
+            pause
+            exit /b 1
+        )
+        if not exist "!output_file!" (
+            echo 错误：提取内嵌代码文件生成失败："!output_file!"
+            echo.
+            if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
+            pause
+            exit /b 1
+        )
 
-    REM 提取内嵌代码，使用第 1 段模板
-    set "inner_begin_marker=-----BEGIN BATCH CODE 1-----"
-    set "inner_end_marker=-----END BATCH CODE 1-----"
-    powershell -NoProfile -Command ^
-        "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-        "$lines = Get-Content -Encoding UTF8 -LiteralPath $env:script_path;" ^
-        "$begin = [array]::IndexOf($lines, $env:inner_begin_marker) + 1;" ^
-        "$end = [array]::IndexOf($lines, $env:inner_end_marker);" ^
-        "if ($begin -lt 1 -or $end -lt $begin) {" ^
-        "    Write-Host '错误：未找到内嵌的 bat 代码块' -ForegroundColor Red;" ^
-        "    exit 1;" ^
-        "};" ^
-        "$code = $lines[$begin..($end - 1)];" ^
-        "$safeFileNameExt = $env:file_name_ext.Replace('%%', '%%%%');" ^
-        "for ($i = 0; $i -lt $code.Count; $i++) {" ^
-        "    $code[$i] = $code[$i].Replace($env:origin_file_name_marker, $safeFileNameExt);" ^
-        "    $code[$i] = $code[$i].Replace($env:origin_file_size_marker, $env:file_size);" ^
-        "    $code[$i] = $code[$i].Replace($env:origin_file_sha512_marker, $env:file_sha512);" ^
-        "    $code[$i] = $code[$i].Replace($env:package_file_size_marker, $env:package_file_size);" ^
-        "    $code[$i] = $code[$i].Replace($env:package_file_sha512_marker, $env:package_file_sha512);" ^
-        "};" ^
-        "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
-        "[System.IO.File]::WriteAllLines($env:output_file, $code, $utf8NoBOM);"
-    if !errorlevel! neq 0 (
-        echo 错误：提取内嵌代码失败："!output_file!"
-        echo.
+        REM 合并最终文件
+        set "output_begin_marker=-----BEGIN GZIP FILE-----"
+        set "output_end_marker=-----END GZIP FILE-----"
+        (
+            echo !output_begin_marker!
+            type "!temp_base64!"
+            echo !output_end_marker!
+        ) >> "!output_file!"
         if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
-        if exist "!output_file!" ( del /f /q "!output_file!" )
-        pause
-        exit /b 1
-    )
-    if not exist "!output_file!" (
-        echo 错误：提取内嵌代码文件生成失败："!output_file!"
+
+        for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:output_file)).Length } catch { -1 }"') do set "smallest_size=%%s"
+        set "smallest_format=gzip 格式"
+        echo 文件大小：!smallest_size! 字节
         echo.
-        if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
-        pause
-        exit /b 1
-    )
-
-    REM 合并最终文件
-    set "output_begin_marker=-----BEGIN GZIP FILE-----"
-    set "output_end_marker=-----END GZIP FILE-----"
-    (
-        echo !output_begin_marker!
-        type "!temp_base64!"
-        echo !output_end_marker!
-    ) >> "!output_file!"
-    if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
-
-    for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:output_file)).Length } catch { -1 }"') do set "smallest_size=%%s"
-    set "smallest_format=gzip 格式"
-    echo 文件大小：!smallest_size! 字节
-    echo.
     )
 
 
@@ -350,27 +349,42 @@ for %%i in ("!input_file!") do (
     set "temp_zip=%temp%\MyBatch_%random%_%random%_%random%_%random%.zip"
     if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
     if "!is_multi_file!"=="1" (
-        echo 压缩方式：使用 PowerShell 内置的 ZipArchive 压缩多文件 zip 格式
-        powershell -NoProfile -Command ^
-            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "Add-Type -AssemblyName System.IO.Compression;" ^
-            "$lines = [System.IO.File]::ReadAllLines($env:list_file, [System.Text.Encoding]::UTF8);" ^
-            "$fixedOffset = [System.DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [System.TimeSpan]::Zero);" ^
-            "$ms = New-Object System.IO.MemoryStream;" ^
-            "$zipArchive = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true);" ^
-            "foreach ($rel in $lines) {" ^
-            "    if ([string]::IsNullOrEmpty($rel)) { continue };" ^
-            "    $src = [System.IO.Path]::Combine($env:stage_dir, $rel.Replace('/', '\'));" ^
-            "    $entry = $zipArchive.CreateEntry($rel.Replace('\', '/'), [System.IO.Compression.CompressionLevel]::Optimal);" ^
-            "    $entry.LastWriteTime = $fixedOffset;" ^
-            "    $es = $entry.Open();" ^
-            "    $bytes = [System.IO.File]::ReadAllBytes($src);" ^
-            "    $es.Write($bytes, 0, $bytes.Length);" ^
-            "    $es.Close();" ^
-            "};" ^
-            "$zipArchive.Dispose();" ^
-            "[System.IO.File]::WriteAllBytes($env:temp_zip, $ms.ToArray());" ^
-            "$ms.Close();"
+        if "!seven_zip!"=="" (
+            echo 压缩方式：使用 PowerShell 内置的 ZipArchive 压缩多文件 zip 格式
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "Add-Type -AssemblyName System.IO.Compression;" ^
+                "$lines = [System.IO.File]::ReadAllLines($env:list_file, [System.Text.Encoding]::UTF8);" ^
+                "$fixedOffset = [System.DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [System.TimeSpan]::Zero);" ^
+                "$ms = New-Object System.IO.MemoryStream;" ^
+                "$zipArchive = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true);" ^
+                "foreach ($rel in $lines) {" ^
+                "    if ([string]::IsNullOrEmpty($rel)) { continue };" ^
+                "    $src = [System.IO.Path]::Combine($env:stage_dir, $rel.Replace('/', '\'));" ^
+                "    $entry = $zipArchive.CreateEntry($rel.Replace('\', '/'), [System.IO.Compression.CompressionLevel]::Optimal);" ^
+                "    $entry.LastWriteTime = $fixedOffset;" ^
+                "    $es = $entry.Open();" ^
+                "    $bytes = [System.IO.File]::ReadAllBytes($src);" ^
+                "    $es.Write($bytes, 0, $bytes.Length);" ^
+                "    $es.Close();" ^
+                "};" ^
+                "$zipArchive.Dispose();" ^
+                "[System.IO.File]::WriteAllBytes($env:temp_zip, $ms.ToArray());" ^
+                "$ms.Close();"
+        ) else (
+            echo 压缩方式：使用 7-Zip 压缩多文件 zip 格式
+            pushd "!stage_dir!"
+            "!seven_zip!" a -tzip -mx=9 -mcu=on -mmt=on -mtc=off -mtm=off -mta=off -sccUTF-8 -scsUTF-8 -y "!temp_zip!" "@!list_file!" >nul
+            set "zip_rc=!errorlevel!"
+            popd
+            if !zip_rc! neq 0 (
+                echo 错误：压缩失败："!input_file!"
+                echo.
+                if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+                pause
+                exit /b 1
+            )
+        )
 
         if !errorlevel! neq 0 (
             echo 错误：压缩失败："!input_file!"
@@ -450,14 +464,13 @@ for %%i in ("!input_file!") do (
         exit /b 1
     )
     REM 以最终压缩包的大小和 SHA512 作为释放目录名
-    set "archive_file=!temp_zip!"
     set "package_file_size="
     set "package_file_sha512="
     for /f "tokens=1,2" %%h in ('
         powershell -NoProfile -Command ^
             "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
             "$sha512 = [System.Security.Cryptography.SHA512]::Create();" ^
-            "$fs = [System.IO.File]::OpenRead($env:archive_file);" ^
+            "$fs = [System.IO.File]::OpenRead($env:temp_zip);" ^
             "$size = $fs.Length;" ^
             "Write-Output ($size.ToString() + ' ' + [System.BitConverter]::ToString($sha512.ComputeHash($fs)).Replace('-', '').ToLowerInvariant());" ^
             "$fs.Close();"
@@ -553,151 +566,150 @@ for %%i in ("!input_file!") do (
 
     REM 方式三：压缩为 cab 格式，转换为 Base64 编码（仅单文件）
     if "!is_multi_file!"=="0" (
-    echo 压缩方式：使用 makecab 压缩 cab 格式
-    set "temp_cab=%temp%\MyBatch_%random%_%random%_%random%_%random%.cab"
-    if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-    makecab /D CompressionType=LZX /D CompressionMemory=21 "!input_file!" "!temp_cab!" >nul
-    if !errorlevel! neq 0 (
-        echo 错误：压缩失败："!input_file!"
-        echo.
+        echo 压缩方式：使用 makecab 压缩 cab 格式
+        set "temp_cab=%temp%\MyBatch_%random%_%random%_%random%_%random%.cab"
         if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-        pause
-        exit /b 1
-    )
-    if not exist "!temp_cab!" (
-        echo 错误：压缩文件生成失败："!temp_cab!"
-        echo.
-        pause
-        exit /b 1
-    )
-
-    REM 转换 Base64 编码
-    set "temp_base64=%temp%\MyBatch_%random%_%random%_%random%_%random%.cab.txt" & type nul > "!temp_base64!"
-    powershell -NoProfile -Command ^
-        "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-        "$bytes = [System.IO.File]::ReadAllBytes($env:temp_cab);" ^
-        "$base64 = [System.Convert]::ToBase64String($bytes);" ^
-        "$list = New-Object System.Collections.Generic.List[string];" ^
-        "for ($i = 0; $i -lt $base64.Length; $i += 64) {" ^
-        "    $length = [System.Math]::Min(64, $base64.Length - $i);" ^
-        "    $list.Add($base64.Substring($i, $length));" ^
-        "};" ^
-        "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
-        "[System.IO.File]::WriteAllLines($env:temp_base64, $list, $utf8NoBOM);"
-    if !errorlevel! neq 0 (
-        echo 错误：转换 Base64 编码失败："!input_file!"
-        echo.
-        if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-        if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
-        pause
-        exit /b 1
-    )
-    if not exist "!temp_base64!" (
-        echo 错误：转换 Base64 编码文件生成失败："!temp_base64!"
-        echo.
-        if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-        pause
-        exit /b 1
-    )
-    REM 以最终压缩包的大小和 SHA512 作为释放目录名
-    set "archive_file=!temp_cab!"
-    set "package_file_size="
-    set "package_file_sha512="
-    for /f "tokens=1,2" %%h in ('
-        powershell -NoProfile -Command ^
-            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "$sha512 = [System.Security.Cryptography.SHA512]::Create();" ^
-            "$fs = [System.IO.File]::OpenRead($env:archive_file);" ^
-            "$size = $fs.Length;" ^
-            "Write-Output ($size.ToString() + ' ' + [System.BitConverter]::ToString($sha512.ComputeHash($fs)).Replace('-', '').ToLowerInvariant());" ^
-            "$fs.Close();"
-    ') do (
-        set "package_file_size=%%h"
-        set "package_file_sha512=%%i"
-    )
-    if "!package_file_sha512!"=="" (
-        echo 错误：计算压缩包 SHA512 哈希值失败："!temp_cab!"
-        echo.
-        pause
-        exit /b 1
-    )
-    if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-
-    REM 提取内嵌代码，使用第 3 段模板
-    set "inner_begin_marker=-----BEGIN BATCH CODE 3-----"
-    set "inner_end_marker=-----END BATCH CODE 3-----"
-    set "temp_output=%temp%\MyBatch_%random%_%random%_%random%_%random%.bat"
-    powershell -NoProfile -Command ^
-        "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-        "$lines = Get-Content -Encoding UTF8 -LiteralPath $env:script_path;" ^
-        "$begin = [array]::IndexOf($lines, $env:inner_begin_marker) + 1;" ^
-        "$end = [array]::IndexOf($lines, $env:inner_end_marker);" ^
-        "if ($begin -lt 1 -or $end -lt $begin) {" ^
-        "    Write-Host '错误：未找到内嵌的 bat 代码块' -ForegroundColor Red;" ^
-        "    exit 1;" ^
-        "};" ^
-        "$code = $lines[$begin..($end - 1)];" ^
-        "$safeFileNameExt = $env:file_name_ext.Replace('%%', '%%%%');" ^
-        "for ($i = 0; $i -lt $code.Count; $i++) {" ^
-        "    $code[$i] = $code[$i].Replace($env:origin_file_name_marker, $safeFileNameExt);" ^
-        "    $code[$i] = $code[$i].Replace($env:origin_file_size_marker, $env:file_size);" ^
-        "    $code[$i] = $code[$i].Replace($env:origin_file_sha512_marker, $env:file_sha512);" ^
-        "    $code[$i] = $code[$i].Replace($env:package_file_size_marker, $env:package_file_size);" ^
-        "    $code[$i] = $code[$i].Replace($env:package_file_sha512_marker, $env:package_file_sha512);" ^
-        "};" ^
-        "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
-        "[System.IO.File]::WriteAllLines($env:temp_output, $code, $utf8NoBOM);"
-    if !errorlevel! neq 0 (
-        echo 错误：提取内嵌代码失败："!temp_output!"
-        echo.
-        if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
-        if exist "!temp_output!" ( del /f /q "!temp_output!" )
-        pause
-        exit /b 1
-    )
-    if not exist "!temp_output!" (
-        echo 错误：提取内嵌代码文件生成失败："!temp_output!"
-        echo.
-        if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
-        pause
-        exit /b 1
-    )
-
-    REM 合并最终文件
-    set "output_begin_marker=-----BEGIN CAB FILE-----"
-    set "output_end_marker=-----END CAB FILE-----"
-    (
-        echo !output_begin_marker!
-        type "!temp_base64!"
-        echo !output_end_marker!
-    ) >> "!temp_output!"
-    if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
-
-    for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_output)).Length } catch { -1 }"') do set "cab_size=%%s"
-    echo 文件大小：!cab_size! 字节
-    echo.
-
-    set "size_smaller=0"
-    for /f "delims=" %%c in ('
-        powershell -NoProfile -Command ^
-            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "Write-Output ([int]([int64]$env:cab_size -lt [int64]$env:smallest_size));"
-    ') do (
-        set "size_smaller=%%c"
-    )
-    if "!size_smaller!"=="1" (
-        copy /b /y "!temp_output!" "!output_file!" >nul
+        makecab /D CompressionType=LZX /D CompressionMemory=21 "!input_file!" "!temp_cab!" >nul
         if !errorlevel! neq 0 (
-            echo 错误：保留体积更小的 bat 脚本失败："!output_file!"
+            echo 错误：压缩失败："!input_file!"
             echo.
+            if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
+            pause
+            exit /b 1
+        )
+        if not exist "!temp_cab!" (
+            echo 错误：压缩文件生成失败："!temp_cab!"
+            echo.
+            pause
+            exit /b 1
+        )
+
+        REM 转换 Base64 编码
+        set "temp_base64=%temp%\MyBatch_%random%_%random%_%random%_%random%.cab.txt" & type nul > "!temp_base64!"
+        powershell -NoProfile -Command ^
+            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+            "$bytes = [System.IO.File]::ReadAllBytes($env:temp_cab);" ^
+            "$base64 = [System.Convert]::ToBase64String($bytes);" ^
+            "$list = New-Object System.Collections.Generic.List[string];" ^
+            "for ($i = 0; $i -lt $base64.Length; $i += 64) {" ^
+            "    $length = [System.Math]::Min(64, $base64.Length - $i);" ^
+            "    $list.Add($base64.Substring($i, $length));" ^
+            "};" ^
+            "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
+            "[System.IO.File]::WriteAllLines($env:temp_base64, $list, $utf8NoBOM);"
+        if !errorlevel! neq 0 (
+            echo 错误：转换 Base64 编码失败："!input_file!"
+            echo.
+            if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
+            if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
+            pause
+            exit /b 1
+        )
+        if not exist "!temp_base64!" (
+            echo 错误：转换 Base64 编码文件生成失败："!temp_base64!"
+            echo.
+            if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
+            pause
+            exit /b 1
+        )
+        REM 以最终压缩包的大小和 SHA512 作为释放目录名
+        set "package_file_size="
+        set "package_file_sha512="
+        for /f "tokens=1,2" %%h in ('
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "$sha512 = [System.Security.Cryptography.SHA512]::Create();" ^
+                "$fs = [System.IO.File]::OpenRead($env:temp_cab);" ^
+                "$size = $fs.Length;" ^
+                "Write-Output ($size.ToString() + ' ' + [System.BitConverter]::ToString($sha512.ComputeHash($fs)).Replace('-', '').ToLowerInvariant());" ^
+                "$fs.Close();"
+        ') do (
+            set "package_file_size=%%h"
+            set "package_file_sha512=%%i"
+        )
+        if "!package_file_sha512!"=="" (
+            echo 错误：计算压缩包 SHA512 哈希值失败："!temp_cab!"
+            echo.
+            pause
+            exit /b 1
+        )
+        if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
+
+        REM 提取内嵌代码，使用第 3 段模板
+        set "inner_begin_marker=-----BEGIN BATCH CODE 3-----"
+        set "inner_end_marker=-----END BATCH CODE 3-----"
+        set "temp_output=%temp%\MyBatch_%random%_%random%_%random%_%random%.bat"
+        powershell -NoProfile -Command ^
+            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+            "$lines = Get-Content -Encoding UTF8 -LiteralPath $env:script_path;" ^
+            "$begin = [array]::IndexOf($lines, $env:inner_begin_marker) + 1;" ^
+            "$end = [array]::IndexOf($lines, $env:inner_end_marker);" ^
+            "if ($begin -lt 1 -or $end -lt $begin) {" ^
+            "    Write-Host '错误：未找到内嵌的 bat 代码块' -ForegroundColor Red;" ^
+            "    exit 1;" ^
+            "};" ^
+            "$code = $lines[$begin..($end - 1)];" ^
+            "$safeFileNameExt = $env:file_name_ext.Replace('%%', '%%%%');" ^
+            "for ($i = 0; $i -lt $code.Count; $i++) {" ^
+            "    $code[$i] = $code[$i].Replace($env:origin_file_name_marker, $safeFileNameExt);" ^
+            "    $code[$i] = $code[$i].Replace($env:origin_file_size_marker, $env:file_size);" ^
+            "    $code[$i] = $code[$i].Replace($env:origin_file_sha512_marker, $env:file_sha512);" ^
+            "    $code[$i] = $code[$i].Replace($env:package_file_size_marker, $env:package_file_size);" ^
+            "    $code[$i] = $code[$i].Replace($env:package_file_sha512_marker, $env:package_file_sha512);" ^
+            "};" ^
+            "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
+            "[System.IO.File]::WriteAllLines($env:temp_output, $code, $utf8NoBOM);"
+        if !errorlevel! neq 0 (
+            echo 错误：提取内嵌代码失败："!temp_output!"
+            echo.
+            if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
             if exist "!temp_output!" ( del /f /q "!temp_output!" )
             pause
             exit /b 1
         )
-        set "smallest_size=!cab_size!"
-        set "smallest_format=cab 格式"
-    )
-    if exist "!temp_output!" ( del /f /q "!temp_output!" )
+        if not exist "!temp_output!" (
+            echo 错误：提取内嵌代码文件生成失败："!temp_output!"
+            echo.
+            if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
+            pause
+            exit /b 1
+        )
+
+        REM 合并最终文件
+        set "output_begin_marker=-----BEGIN CAB FILE-----"
+        set "output_end_marker=-----END CAB FILE-----"
+        (
+            echo !output_begin_marker!
+            type "!temp_base64!"
+            echo !output_end_marker!
+        ) >> "!temp_output!"
+        if exist "!temp_base64!" ( del /f /q "!temp_base64!" )
+
+        for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_output)).Length } catch { -1 }"') do set "cab_size=%%s"
+        echo 文件大小：!cab_size! 字节
+        echo.
+
+        set "size_smaller=0"
+        for /f "delims=" %%c in ('
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "Write-Output ([int]([int64]$env:cab_size -lt [int64]$env:smallest_size));"
+        ') do (
+            set "size_smaller=%%c"
+        )
+        if "!size_smaller!"=="1" (
+            copy /b /y "!temp_output!" "!output_file!" >nul
+            if !errorlevel! neq 0 (
+                echo 错误：保留体积更小的 bat 脚本失败："!output_file!"
+                echo.
+                if exist "!temp_output!" ( del /f /q "!temp_output!" )
+                pause
+                exit /b 1
+            )
+            set "smallest_size=!cab_size!"
+            set "smallest_format=cab 格式"
+        )
+        if exist "!temp_output!" ( del /f /q "!temp_output!" )
     )
 
 
@@ -787,14 +799,13 @@ for %%i in ("!input_file!") do (
             exit /b 1
         )
         REM 以最终压缩包的大小和 SHA512 作为释放目录名
-        set "archive_file=!temp_7z_exe!"
         set "package_file_size="
         set "package_file_sha512="
         for /f "tokens=1,2" %%h in ('
             powershell -NoProfile -Command ^
                 "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
                 "$sha512 = [System.Security.Cryptography.SHA512]::Create();" ^
-                "$fs = [System.IO.File]::OpenRead($env:archive_file);" ^
+                "$fs = [System.IO.File]::OpenRead($env:temp_7z_exe);" ^
                 "$size = $fs.Length;" ^
                 "Write-Output ($size.ToString() + ' ' + [System.BitConverter]::ToString($sha512.ComputeHash($fs)).Replace('-', '').ToLowerInvariant());" ^
                 "$fs.Close();"

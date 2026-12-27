@@ -226,48 +226,48 @@ for %%i in ("!input_file!") do (
 
     REM 方式一：压缩为 gzip 格式（仅单文件）
     if "!is_multi_file!"=="0" (
-    set "temp_gzip=!temp_dir!\archive.gz"
-    if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-    if "!seven_zip!"=="" (
-        echo 压缩方式：使用 PowerShell 内置的 GZipStream 压缩
-        powershell -NoProfile -Command ^
-            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "Add-Type -AssemblyName System.IO.Compression;" ^
-            "$rawBytes = [System.IO.File]::ReadAllBytes($env:temp_src);" ^
-            "$memStream = New-Object System.IO.MemoryStream;" ^
-            "$mode = [System.IO.Compression.CompressionMode]::Compress;" ^
-            "$gzipStream = New-Object System.IO.Compression.GzipStream($memStream, $mode);" ^
-            "$gzipStream.Write($rawBytes, 0, $rawBytes.Length);" ^
-            "$gzipStream.Close();" ^
-            "$bytes = $memStream.ToArray();" ^
-            "$memStream.Close();" ^
-            "[System.IO.File]::WriteAllBytes($env:temp_gzip, $bytes);"
-        if !errorlevel! neq 0 (
-            echo 错误：压缩失败："!input_file!"
+        set "temp_gzip=!temp_dir!\archive.gz"
+        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+        if "!seven_zip!"=="" (
+            echo 压缩方式：使用 PowerShell 内置的 GZipStream 压缩
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "Add-Type -AssemblyName System.IO.Compression;" ^
+                "$rawBytes = [System.IO.File]::ReadAllBytes($env:temp_src);" ^
+                "$memStream = New-Object System.IO.MemoryStream;" ^
+                "$mode = [System.IO.Compression.CompressionMode]::Compress;" ^
+                "$gzipStream = New-Object System.IO.Compression.GzipStream($memStream, $mode);" ^
+                "$gzipStream.Write($rawBytes, 0, $rawBytes.Length);" ^
+                "$gzipStream.Close();" ^
+                "$bytes = $memStream.ToArray();" ^
+                "$memStream.Close();" ^
+                "[System.IO.File]::WriteAllBytes($env:temp_gzip, $bytes);"
+            if !errorlevel! neq 0 (
+                echo 错误：压缩失败："!input_file!"
+                echo.
+                if exist "!temp_src!" ( del /f /q "!temp_src!" )
+                if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+                pause
+                exit /b 1
+            )
+        ) else (
+            echo 压缩方式：使用 7-Zip 压缩 gzip 格式
+            "!seven_zip!" a -tgzip -mx=9 -mmt=on -mtc=off -mtm=off -mta=off -si"!file_name_ext!" "!temp_gzip!" < "!temp_src!" >nul
+            if !errorlevel! neq 0 (
+                echo 错误：压缩失败："!input_file!"
+                echo.
+                if exist "!temp_src!" ( del /f /q "!temp_src!" )
+                if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+                pause
+                exit /b 1
+            )
+        )
+        if not exist "!temp_gzip!" (
+            echo 错误：压缩文件生成失败："!temp_gzip!"
             echo.
-            if exist "!temp_src!" ( del /f /q "!temp_src!" )
-            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
             pause
             exit /b 1
         )
-    ) else (
-        echo 压缩方式：使用 7-Zip 压缩 gzip 格式
-        "!seven_zip!" a -tgzip -mx=9 -mmt=on -mtc=off -mtm=off -mta=off -si"!file_name_ext!" "!temp_gzip!" < "!temp_src!" >nul
-        if !errorlevel! neq 0 (
-            echo 错误：压缩失败："!input_file!"
-            echo.
-            if exist "!temp_src!" ( del /f /q "!temp_src!" )
-            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-            pause
-            exit /b 1
-        )
-    )
-    if not exist "!temp_gzip!" (
-        echo 错误：压缩文件生成失败："!temp_gzip!"
-        echo.
-        pause
-        exit /b 1
-    )
     )
 
 
@@ -276,27 +276,42 @@ for %%i in ("!input_file!") do (
     set "temp_zip=!temp_dir!\archive.zip"
     if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
     if "!is_multi_file!"=="1" (
-        echo 压缩方式：使用 PowerShell 内置的 ZipArchive 压缩多文件 zip 格式
-        powershell -NoProfile -Command ^
-            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "Add-Type -AssemblyName System.IO.Compression;" ^
-            "$lines = [System.IO.File]::ReadAllLines($env:list_file, [System.Text.Encoding]::UTF8);" ^
-            "$fixedOffset = [System.DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [System.TimeSpan]::Zero);" ^
-            "$ms = New-Object System.IO.MemoryStream;" ^
-            "$zipArchive = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true);" ^
-            "foreach ($rel in $lines) {" ^
-            "    if ([string]::IsNullOrEmpty($rel)) { continue };" ^
-            "    $src = [System.IO.Path]::Combine($env:stage_dir, $rel.Replace('/', '\'));" ^
-            "    $entry = $zipArchive.CreateEntry($rel.Replace('\', '/'), [System.IO.Compression.CompressionLevel]::Optimal);" ^
-            "    $entry.LastWriteTime = $fixedOffset;" ^
-            "    $es = $entry.Open();" ^
-            "    $bytes = [System.IO.File]::ReadAllBytes($src);" ^
-            "    $es.Write($bytes, 0, $bytes.Length);" ^
-            "    $es.Close();" ^
-            "};" ^
-            "$zipArchive.Dispose();" ^
-            "[System.IO.File]::WriteAllBytes($env:temp_zip, $ms.ToArray());" ^
-            "$ms.Close();"
+        if "!seven_zip!"=="" (
+            echo 压缩方式：使用 PowerShell 内置的 ZipArchive 压缩多文件 zip 格式
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "Add-Type -AssemblyName System.IO.Compression;" ^
+                "$lines = [System.IO.File]::ReadAllLines($env:list_file, [System.Text.Encoding]::UTF8);" ^
+                "$fixedOffset = [System.DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [System.TimeSpan]::Zero);" ^
+                "$ms = New-Object System.IO.MemoryStream;" ^
+                "$zipArchive = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true);" ^
+                "foreach ($rel in $lines) {" ^
+                "    if ([string]::IsNullOrEmpty($rel)) { continue };" ^
+                "    $src = [System.IO.Path]::Combine($env:stage_dir, $rel.Replace('/', '\'));" ^
+                "    $entry = $zipArchive.CreateEntry($rel.Replace('\', '/'), [System.IO.Compression.CompressionLevel]::Optimal);" ^
+                "    $entry.LastWriteTime = $fixedOffset;" ^
+                "    $es = $entry.Open();" ^
+                "    $bytes = [System.IO.File]::ReadAllBytes($src);" ^
+                "    $es.Write($bytes, 0, $bytes.Length);" ^
+                "    $es.Close();" ^
+                "};" ^
+                "$zipArchive.Dispose();" ^
+                "[System.IO.File]::WriteAllBytes($env:temp_zip, $ms.ToArray());" ^
+                "$ms.Close();"
+        ) else (
+            echo 压缩方式：使用 7-Zip 压缩多文件 zip 格式
+            pushd "!stage_dir!"
+            "!seven_zip!" a -tzip -mx=9 -mcu=on -mmt=on -mtc=off -mtm=off -mta=off -sccUTF-8 -scsUTF-8 -y "!temp_zip!" "@!list_file!" >nul
+            set "zip_rc=!errorlevel!"
+            popd
+            if !zip_rc! neq 0 (
+                echo 错误：压缩失败："!input_file!"
+                echo.
+                if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+                pause
+                exit /b 1
+            )
+        )
 
         if !errorlevel! neq 0 (
             echo 错误：压缩失败："!input_file!"
@@ -355,29 +370,29 @@ for %%i in ("!input_file!") do (
 
     REM 方式三：压缩为 cab 格式（仅单文件）
     if "!is_multi_file!"=="0" (
-    echo 压缩方式：使用 makecab 压缩 cab 格式
-    set "temp_cab=!temp_dir!\archive.cab"
-    if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-    makecab /D CompressionType=LZX /D CompressionMemory=21 "!temp_src!" "!temp_cab!" >nul
-    if !errorlevel! neq 0 (
-        echo 错误：压缩失败："!input_file!"
-        echo.
-        if exist "!temp_src!" ( del /f /q "!temp_src!" )
-        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+        echo 压缩方式：使用 makecab 压缩 cab 格式
+        set "temp_cab=!temp_dir!\archive.cab"
         if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-        pause
-        exit /b 1
-    )
-    if not exist "!temp_cab!" (
-        if exist "!temp_src!" ( del /f /q "!temp_src!" )
-        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
-        echo 错误：压缩文件生成失败："!temp_cab!"
-        echo.
-        pause
-        exit /b 1
-    )
+        makecab /D CompressionType=LZX /D CompressionMemory=21 "!temp_src!" "!temp_cab!" >nul
+        if !errorlevel! neq 0 (
+            echo 错误：压缩失败："!input_file!"
+            echo.
+            if exist "!temp_src!" ( del /f /q "!temp_src!" )
+            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+            if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
+            pause
+            exit /b 1
+        )
+        if not exist "!temp_cab!" (
+            if exist "!temp_src!" ( del /f /q "!temp_src!" )
+            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+            echo 错误：压缩文件生成失败："!temp_cab!"
+            echo.
+            pause
+            exit /b 1
+        )
     )
 
 
@@ -572,14 +587,13 @@ for %%i in ("!input_file!") do (
     echo.
 
     REM 以最终压缩包的大小和 SHA512 作为释放目录名
-    set "archive_file=!resource_file!"
     set "package_file_size="
     set "package_file_sha512="
     for /f "tokens=1,2" %%h in ('
         powershell -NoProfile -Command ^
             "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
             "$sha512 = [System.Security.Cryptography.SHA512]::Create();" ^
-            "$fs = [System.IO.File]::OpenRead($env:archive_file);" ^
+            "$fs = [System.IO.File]::OpenRead($env:resource_file);" ^
             "$size = $fs.Length;" ^
             "Write-Output ($size.ToString() + ' ' + [System.BitConverter]::ToString($sha512.ComputeHash($fs)).Replace('-', '').ToLowerInvariant());" ^
             "$fs.Close();"
