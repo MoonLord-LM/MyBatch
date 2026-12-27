@@ -14,7 +14,7 @@ powershell -NoProfile -Command "Write-Host '双击运行时，按提示输入要
 powershell -NoProfile -Command "Write-Host '适用于对需要控制台交互的程序打包，可以保证输入输出流的正常展示，但是会强制显示 cmd 黑窗口' -ForegroundColor Green"
 powershell -NoProfile -Command "Write-Host '双击生成的 exe 脚本，自动解码解压并打开原文件，如果是 ps1 / bat / py / exe 则自动执行' -ForegroundColor Green"
 powershell -NoProfile -Command "Write-Host '处理方式：把原文件内容，执行压缩，嵌入到自解压的 C# 程序中作为资源，编译出 exe 文件' -ForegroundColor Green"
-powershell -NoProfile -Command "Write-Host '尝试使用 PowerShell 内置的 GZipStream / makecab.exe / 7-Zip 压缩，尽可能压缩到最小' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '尝试使用 PowerShell 内置的 GZipStream / ZipArchive / makecab.exe / 7-Zip 压缩，尽可能压缩到最小' -ForegroundColor Green"
 powershell -NoProfile -Command "Write-Host '优先使用系统的 C# Roslyn 编译器并开启 /deterministic 参数，保证相同输入打包出的 exe 字节完全一致' -ForegroundColor Green"
 echo.
 
@@ -230,7 +230,58 @@ for %%i in ("!input_file!") do (
 
 
 
-    REM 方式二：压缩为 cab 格式
+    REM 方式二：压缩为 zip 格式
+    set "temp_zip=!temp_dir!\archive.zip"
+    if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+    if "!seven_zip!"=="" (
+        echo 压缩方式：使用 PowerShell 内置的 ZipArchive 压缩
+        powershell -NoProfile -Command ^
+            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+            "Add-Type -AssemblyName System.IO.Compression;" ^
+            "$rawBytes = [System.IO.File]::ReadAllBytes($env:temp_src);" ^
+            "$memStream = New-Object System.IO.MemoryStream;" ^
+            "$zipArchive = New-Object System.IO.Compression.ZipArchive($memStream, [System.IO.Compression.ZipArchiveMode]::Create, $true);" ^
+            "$entry = $zipArchive.CreateEntry($env:file_name_ext, [System.IO.Compression.CompressionLevel]::Optimal);" ^
+            "$entry.LastWriteTime = [System.DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [System.TimeSpan]::Zero);" ^
+            "$entryStream = $entry.Open();" ^
+            "$entryStream.Write($rawBytes, 0, $rawBytes.Length);" ^
+            "$entryStream.Close();" ^
+            "$zipArchive.Dispose();" ^
+            "$bytes = $memStream.ToArray();" ^
+            "$memStream.Close();" ^
+            "[System.IO.File]::WriteAllBytes($env:temp_zip, $bytes);"
+        if !errorlevel! neq 0 (
+            echo 错误：压缩失败："!input_file!"
+            echo.
+            if exist "!temp_src!" ( del /f /q "!temp_src!" )
+            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+            pause
+            exit /b 1
+        )
+    ) else (
+        echo 压缩方式：使用 7-Zip 压缩 zip 格式
+        "!seven_zip!" a -tzip -mx=9 -mmt=on -mtc=off -mtm=off -mta=off -si"!file_name_ext!" "!temp_zip!" < "!temp_src!" >nul
+        if !errorlevel! neq 0 (
+            echo 错误：压缩失败："!input_file!"
+            echo.
+            if exist "!temp_src!" ( del /f /q "!temp_src!" )
+            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+            pause
+            exit /b 1
+        )
+    )
+    if not exist "!temp_zip!" (
+        echo 错误：压缩文件生成失败："!temp_zip!"
+        echo.
+        pause
+        exit /b 1
+    )
+
+
+
+    REM 方式三：压缩为 cab 格式
     echo 压缩方式：使用 makecab 压缩 cab 格式
     set "temp_cab=!temp_dir!\archive.cab"
     if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
@@ -240,6 +291,7 @@ for %%i in ("!input_file!") do (
         echo.
         if exist "!temp_src!" ( del /f /q "!temp_src!" )
         if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
         if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
         pause
         exit /b 1
@@ -247,6 +299,7 @@ for %%i in ("!input_file!") do (
     if not exist "!temp_cab!" (
         if exist "!temp_src!" ( del /f /q "!temp_src!" )
         if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
         echo 错误：压缩文件生成失败："!temp_cab!"
         echo.
         pause
@@ -255,7 +308,7 @@ for %%i in ("!input_file!") do (
 
 
 
-    REM 方式三：压缩为 7z 格式的自解压 exe
+    REM 方式四：压缩为 7z 格式的自解压 exe
     set "use_7z_exe=0"
     if not "!seven_zip!"=="" (
         if not "!seven_zip_sfx!"=="" (
@@ -263,7 +316,7 @@ for %%i in ("!input_file!") do (
         )
     )
     if "!use_7z_exe!"=="0" (
-        echo 缺少 7-Zip 组件或自解压模块，只使用 gzip / cab 方式压缩
+        echo 缺少 7-Zip 组件或自解压模块，只使用 gzip / zip / cab 方式压缩
         echo.
     )
     if "!use_7z_exe!"=="1" (
@@ -276,6 +329,7 @@ for %%i in ("!input_file!") do (
             echo.
             if exist "!temp_src!" ( del /f /q "!temp_src!" )
             if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
             if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
             if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
             pause
@@ -286,6 +340,7 @@ for %%i in ("!input_file!") do (
             echo.
             if exist "!temp_src!" ( del /f /q "!temp_src!" )
             if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
             if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
             pause
             exit /b 1
@@ -298,6 +353,7 @@ for %%i in ("!input_file!") do (
             echo.
             if exist "!temp_src!" ( del /f /q "!temp_src!" )
             if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
             if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
             if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
             if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
@@ -322,6 +378,7 @@ for %%i in ("!input_file!") do (
         echo.
         if exist "!temp_src!" ( del /f /q "!temp_src!" )
         if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
         if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
         if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
         if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
@@ -331,6 +388,33 @@ for %%i in ("!input_file!") do (
     echo gzip 压缩包大小：!gzip_size! 字节
     set "method=gzip" & set "smallest_size=!gzip_size!" & set "resource_file=!temp_gzip!"
 
+    set "zip_size=-1"
+    for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_zip)).Length } catch { -1 }"') do set "zip_size=%%s"
+    if "!zip_size!"=="-1" (
+        echo 错误：获取 zip 压缩包大小失败："!temp_zip!"
+        echo.
+        if exist "!temp_src!" ( del /f /q "!temp_src!" )
+        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+        if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
+        if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
+        if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
+        pause
+        exit /b 1
+    )
+    echo zip 压缩包大小：!zip_size! 字节
+    set "size_smaller=0"
+    for /f "delims=" %%c in ('
+        powershell -NoProfile -Command ^
+            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+            "Write-Output ([int]([int64]$env:zip_size -lt [int64]$env:smallest_size));"
+    ') do (
+        set "size_smaller=%%c"
+    )
+    if "!size_smaller!"=="1" (
+        set "method=zip" & set "smallest_size=!zip_size!" & set "resource_file=!temp_zip!"
+    )
+
     set "cab_size=-1"
     for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_cab)).Length } catch { -1 }"') do set "cab_size=%%s"
     if "!cab_size!"=="-1" (
@@ -338,6 +422,7 @@ for %%i in ("!input_file!") do (
         echo.
         if exist "!temp_src!" ( del /f /q "!temp_src!" )
         if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
         if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
         if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
         if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
@@ -365,6 +450,7 @@ for %%i in ("!input_file!") do (
             echo.
             if exist "!temp_src!" ( del /f /q "!temp_src!" )
             if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
             if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
             if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
             if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
@@ -503,7 +589,7 @@ for %%i in ("!input_file!") do (
     powershell -NoProfile -Command ^
         "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
         "$epoch = [System.DateTimeOffset]::FromUnixTimeSeconds(0).UtcDateTime;" ^
-        "$paths = @($env:temp_gzip, $env:temp_cab, $env:temp_7z, $env:temp_7z_exe, $env:temp_cs, $env:temp_ico);" ^
+        "$paths = @($env:temp_gzip, $env:temp_zip, $env:temp_cab, $env:temp_7z, $env:temp_7z_exe, $env:temp_cs, $env:temp_ico);" ^
         "foreach ($p in $paths) {" ^
         "    if ([string]::IsNullOrEmpty($p)) { continue };" ^
         "    if (-not [System.IO.File]::Exists($p)) { continue };" ^
@@ -533,7 +619,7 @@ for %%i in ("!input_file!") do (
     if not "!csharp_roslyn_compiler!"=="" (
         echo 使用 C# Roslyn 编译器 + /deterministic 参数，保证一致性 & REM
         echo.
-        "!csharp_roslyn_compiler!" /deterministic /target:exe /optimize "/pathmap:!temp_dir!=/src" ^
+        "!csharp_roslyn_compiler!" /deterministic /r:System.IO.Compression.dll /target:exe /optimize "/pathmap:!temp_dir!=/src" ^
             /out:"!output_file!" ^
             /win32icon:"!temp_ico!" ^
             /resource:"!resource_file!" ^
@@ -674,7 +760,7 @@ public static class Program
             foreach (string n in asm.GetManifestResourceNames())
             {
                 string ln = n.ToLowerInvariant();
-                if (ln.EndsWith(".gz") || ln.EndsWith(".cab") || ln.EndsWith(".exe")) { resName = n; break; }
+                if (ln.EndsWith(".gz") || ln.EndsWith(".zip") || ln.EndsWith(".cab") || ln.EndsWith(".exe")) { resName = n; break; }
             }
             if (resName == null)
             {
@@ -683,6 +769,7 @@ public static class Program
             }
             string lowerMethod = null;
             if (resName.EndsWith(".gz", StringComparison.OrdinalIgnoreCase)) lowerMethod = "gzip";
+            else if (resName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) lowerMethod = "zip";
             else if (resName.EndsWith(".cab", StringComparison.OrdinalIgnoreCase)) lowerMethod = "cab";
             else if (resName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) lowerMethod = "7z";
             if (lowerMethod == null)
@@ -701,6 +788,17 @@ public static class Program
                         gzip.CopyTo(outp);
                     }
                     if (!File.Exists(extracted)) { ShowError("错误：gzip 解压失败"); return 1; }
+                }
+                else if (lowerMethod == "zip")
+                {
+                    using (var stream = asm.GetManifestResourceStream(resName))
+                    using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
+                    using (var entry = zip.Entries[0].Open())
+                    using (var outp = File.Create(extracted))
+                    {
+                        entry.CopyTo(outp);
+                    }
+                    if (!File.Exists(extracted)) { ShowError("错误：zip 解压失败"); return 1; }
                 }
                 else if (lowerMethod == "cab")
                 {
