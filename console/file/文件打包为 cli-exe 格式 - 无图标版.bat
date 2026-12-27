@@ -10,6 +10,8 @@ powershell -NoProfile -Command "Write-Host '[ !script_name_ext! ]' -ForegroundCo
 
 
 powershell -NoProfile -Command "Write-Host '将单个文件，打包转换为 exe 控制台程序，不附加图标' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '支持携带资源文件，在指定文件路径后存放 .package.json 配置文件，可配置：包含路径 include，和排除路径 exclude' -ForegroundColor Green"
+powershell -NoProfile -Command "Write-Host '配置示例：{ \"include\" : [ \"lib/*\" ], \"exclude\" : [ \"*.txt\" ] }，只允许相对路径，支持 * 通配符' -ForegroundColor Green"
 powershell -NoProfile -Command "Write-Host '双击运行时，按提示输入要打包转换的文件的路径；也可以拖拽单个文件到此脚本上' -ForegroundColor Green"
 powershell -NoProfile -Command "Write-Host '适用于对需要控制台交互的程序打包，可以保证输入输出流的正常展示，但是会强制显示 cmd 黑窗口' -ForegroundColor Green"
 powershell -NoProfile -Command "Write-Host '双击生成的 exe 脚本，自动解码解压并打开原文件，如果是 ps1 / bat / py / exe 则自动执行' -ForegroundColor Green"
@@ -153,6 +155,44 @@ for %%i in ("!input_file!") do (
         exit /b 1
     )
 
+    REM 读取打包配置文件，准备待打包文件清单与暂存目录
+    set "temp_dir=%temp%\MyBatch\cache\!file_size!\!file_sha512!"
+    set "stage_dir=!temp_dir!\src"
+    set "list_file=!temp_dir!\list.txt"
+    set "config_file=!input_file!.package.json"
+    set "package_file_count="
+    if exist "!config_file!" (
+        echo 检测到配置文件："!config_file!"
+        echo.
+    )
+    REM 从自身文件末尾的 -----BEGIN POWERSHELL CODE----- / -----END POWERSHELL CODE----- 之间提取 PowerShell 代码
+    for /f "tokens=1,* delims==" %%a in ('
+        powershell -NoProfile -Command ^
+        "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+        "$lines = Get-Content -Encoding UTF8 -LiteralPath $env:script_path;" ^
+        "$begin = [array]::IndexOf($lines, '-----BEGIN POWERSHELL CODE-----') + 1;" ^
+        "$end = [array]::IndexOf($lines, '-----END POWERSHELL CODE-----');" ^
+        "if ($begin -lt 1 -or $end -lt $begin) {" ^
+        "    Write-Host '错误：未找到内嵌的 PowerShell 代码块' -ForegroundColor Red;" ^
+        "    exit 1;" ^
+        "};" ^
+        "$code = $lines[$begin..($end - 1)] -join [System.Environment]::NewLine;" ^
+        "Invoke-Expression $code"
+
+    ') do (
+        if "%%a"=="package_file_count" set "package_file_count=%%b"
+    )
+    if "!package_file_count!"=="" (
+        echo 错误：解析打包配置或准备待打包文件失败："!config_file!"
+        echo.
+        pause
+        exit /b 1
+    )
+    echo 待打包文件数：!package_file_count! 个
+    echo.
+    set "is_multi_file=1"
+    if "!package_file_count!"=="1" set "is_multi_file=0"
+
     REM 如果输出文件已存在，则继续追加 .exe 后缀，直到文件名不重复
     set "output_file=!file_dir!!base_name!.exe"
     for /l %%n in (1,1,16) do (
@@ -184,7 +224,8 @@ for %%i in ("!input_file!") do (
 
 
 
-    REM 方式一：压缩为 gzip 格式
+    REM 方式一：压缩为 gzip 格式（仅单文件）
+    if "!is_multi_file!"=="0" (
     set "temp_gzip=!temp_dir!\archive.gz"
     if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
     if "!seven_zip!"=="" (
@@ -227,13 +268,44 @@ for %%i in ("!input_file!") do (
         pause
         exit /b 1
     )
+    )
 
 
 
     REM 方式二：压缩为 zip 格式
     set "temp_zip=!temp_dir!\archive.zip"
     if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
-    if "!seven_zip!"=="" (
+    if "!is_multi_file!"=="1" (
+        echo 压缩方式：使用 PowerShell 内置的 ZipArchive 压缩多文件 zip 格式
+        powershell -NoProfile -Command ^
+            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+            "Add-Type -AssemblyName System.IO.Compression;" ^
+            "$lines = [System.IO.File]::ReadAllLines($env:list_file, [System.Text.Encoding]::UTF8);" ^
+            "$fixedOffset = [System.DateTimeOffset]::new(1980, 1, 1, 0, 0, 0, [System.TimeSpan]::Zero);" ^
+            "$ms = New-Object System.IO.MemoryStream;" ^
+            "$zipArchive = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true);" ^
+            "foreach ($rel in $lines) {" ^
+            "    if ([string]::IsNullOrEmpty($rel)) { continue };" ^
+            "    $src = [System.IO.Path]::Combine($env:stage_dir, $rel.Replace('/', '\'));" ^
+            "    $entry = $zipArchive.CreateEntry($rel.Replace('\', '/'), [System.IO.Compression.CompressionLevel]::Optimal);" ^
+            "    $entry.LastWriteTime = $fixedOffset;" ^
+            "    $es = $entry.Open();" ^
+            "    $bytes = [System.IO.File]::ReadAllBytes($src);" ^
+            "    $es.Write($bytes, 0, $bytes.Length);" ^
+            "    $es.Close();" ^
+            "};" ^
+            "$zipArchive.Dispose();" ^
+            "[System.IO.File]::WriteAllBytes($env:temp_zip, $ms.ToArray());" ^
+            "$ms.Close();"
+
+        if !errorlevel! neq 0 (
+            echo 错误：压缩失败："!input_file!"
+            echo.
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+            pause
+            exit /b 1
+        )
+    ) else if "!seven_zip!"=="" (
         echo 压缩方式：使用 PowerShell 内置的 ZipArchive 压缩
         powershell -NoProfile -Command ^
             "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
@@ -281,7 +353,8 @@ for %%i in ("!input_file!") do (
 
 
 
-    REM 方式三：压缩为 cab 格式
+    REM 方式三：压缩为 cab 格式（仅单文件）
+    if "!is_multi_file!"=="0" (
     echo 压缩方式：使用 makecab 压缩 cab 格式
     set "temp_cab=!temp_dir!\archive.cab"
     if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
@@ -305,6 +378,7 @@ for %%i in ("!input_file!") do (
         pause
         exit /b 1
     )
+    )
 
 
 
@@ -323,7 +397,21 @@ for %%i in ("!input_file!") do (
         echo 压缩方式：使用 7z 自解压 exe 格式
         set "temp_7z=!temp_dir!\archive.7z"
         if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
-        "!seven_zip!" a -t7z -mx=9 -m0=LZMA2 -md=2048m -mfb=256 -ms=off -mmt=on -mtc=off -mtm=off -mta=off -sccUTF-8 -scsUTF-8 -y "!temp_7z!" "!temp_src!" >nul
+        if "!is_multi_file!"=="1" (
+            pushd "!stage_dir!"
+            "!seven_zip!" a -t7z -mx=9 -m0=LZMA2 -md=2048m -mfb=256 -ms=off -mmt=on -mtc=off -mtm=off -mta=off -sccUTF-8 -scsUTF-8 -y "!temp_7z!" "@!list_file!" >nul
+            set "seven_zip_rc=!errorlevel!"
+            popd
+            if !seven_zip_rc! neq 0 (
+                echo 错误：压缩失败："!input_file!"
+                echo.
+                if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
+                pause
+                exit /b 1
+            )
+        ) else (
+            "!seven_zip!" a -t7z -mx=9 -m0=LZMA2 -md=2048m -mfb=256 -ms=off -mmt=on -mtc=off -mtm=off -mta=off -sccUTF-8 -scsUTF-8 -y "!temp_7z!" "!temp_src!" >nul
+        )
         if !errorlevel! neq 0 (
             echo 错误：压缩失败："!input_file!"
             echo.
@@ -371,22 +459,24 @@ for %%i in ("!input_file!") do (
     set "resource_file="
     echo.
 
-    set "gzip_size=-1"
-    for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_gzip)).Length } catch { -1 }"') do set "gzip_size=%%s"
-    if "!gzip_size!"=="-1" (
-        echo 错误：获取 gzip 压缩包大小失败："!temp_gzip!"
-        echo.
-        if exist "!temp_src!" ( del /f /q "!temp_src!" )
-        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
-        if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-        if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
-        if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
-        pause
-        exit /b 1
+    if "!is_multi_file!"=="0" (
+        set "gzip_size=-1"
+        for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_gzip)).Length } catch { -1 }"') do set "gzip_size=%%s"
+        if "!gzip_size!"=="-1" (
+            echo 错误：获取 gzip 压缩包大小失败："!temp_gzip!"
+            echo.
+            if exist "!temp_src!" ( del /f /q "!temp_src!" )
+            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+            if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
+            if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
+            if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
+            pause
+            exit /b 1
+        )
+        echo gzip 压缩包大小：!gzip_size! 字节
+        set "method=gzip" & set "smallest_size=!gzip_size!" & set "resource_file=!temp_gzip!"
     )
-    echo gzip 压缩包大小：!gzip_size! 字节
-    set "method=gzip" & set "smallest_size=!gzip_size!" & set "resource_file=!temp_gzip!"
 
     set "zip_size=-1"
     for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_zip)).Length } catch { -1 }"') do set "zip_size=%%s"
@@ -403,43 +493,49 @@ for %%i in ("!input_file!") do (
         exit /b 1
     )
     echo zip 压缩包大小：!zip_size! 字节
-    set "size_smaller=0"
-    for /f "delims=" %%c in ('
-        powershell -NoProfile -Command ^
-            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "Write-Output ([int]([int64]$env:zip_size -lt [int64]$env:smallest_size));"
-    ') do (
-        set "size_smaller=%%c"
-    )
-    if "!size_smaller!"=="1" (
+    if "!is_multi_file!"=="1" (
         set "method=zip" & set "smallest_size=!zip_size!" & set "resource_file=!temp_zip!"
+    ) else (
+        set "size_smaller=0"
+        for /f "delims=" %%c in ('
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "Write-Output ([int]([int64]$env:zip_size -lt [int64]$env:smallest_size));"
+        ') do (
+            set "size_smaller=%%c"
+        )
+        if "!size_smaller!"=="1" (
+            set "method=zip" & set "smallest_size=!zip_size!" & set "resource_file=!temp_zip!"
+        )
     )
 
-    set "cab_size=-1"
-    for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_cab)).Length } catch { -1 }"') do set "cab_size=%%s"
-    if "!cab_size!"=="-1" (
-        echo 错误：获取 cab 压缩包大小失败："!temp_cab!"
-        echo.
-        if exist "!temp_src!" ( del /f /q "!temp_src!" )
-        if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
-        if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
-        if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
-        if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
-        if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
-        pause
-        exit /b 1
-    )
-    echo cab 压缩包大小：!cab_size! 字节
-    set "size_smaller=0"
-    for /f "delims=" %%c in ('
-        powershell -NoProfile -Command ^
-            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
-            "Write-Output ([int]([int64]$env:cab_size -lt [int64]$env:smallest_size));"
-    ') do (
-        set "size_smaller=%%c"
-    )
-    if "!size_smaller!"=="1" (
-        set "method=cab" & set "smallest_size=!cab_size!" & set "resource_file=!temp_cab!"
+    if "!is_multi_file!"=="0" (
+        set "cab_size=-1"
+        for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:temp_cab)).Length } catch { -1 }"') do set "cab_size=%%s"
+        if "!cab_size!"=="-1" (
+            echo 错误：获取 cab 压缩包大小失败："!temp_cab!"
+            echo.
+            if exist "!temp_src!" ( del /f /q "!temp_src!" )
+            if exist "!temp_gzip!" ( del /f /q "!temp_gzip!" )
+            if exist "!temp_zip!" ( del /f /q "!temp_zip!" )
+            if exist "!temp_cab!" ( del /f /q "!temp_cab!" )
+            if exist "!temp_7z!" ( del /f /q "!temp_7z!" )
+            if exist "!temp_7z_exe!" ( del /f /q "!temp_7z_exe!" )
+            pause
+            exit /b 1
+        )
+        echo cab 压缩包大小：!cab_size! 字节
+        set "size_smaller=0"
+        for /f "delims=" %%c in ('
+            powershell -NoProfile -Command ^
+                "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+                "Write-Output ([int]([int64]$env:cab_size -lt [int64]$env:smallest_size));"
+        ') do (
+            set "size_smaller=%%c"
+        )
+        if "!size_smaller!"=="1" (
+            set "method=cab" & set "smallest_size=!cab_size!" & set "resource_file=!temp_cab!"
+        )
     )
 
     if "!use_7z_exe!"=="1" (
@@ -475,6 +571,29 @@ for %%i in ("!input_file!") do (
     echo 选择压缩方式：!method!，压缩包大小：!smallest_size! 字节
     echo.
 
+    REM 以最终压缩包的大小和 SHA512 作为释放目录名
+    set "archive_file=!resource_file!"
+    set "package_file_size="
+    set "package_file_sha512="
+    for /f "tokens=1,2" %%h in ('
+        powershell -NoProfile -Command ^
+            "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
+            "$sha512 = [System.Security.Cryptography.SHA512]::Create();" ^
+            "$fs = [System.IO.File]::OpenRead($env:archive_file);" ^
+            "$size = $fs.Length;" ^
+            "Write-Output ($size.ToString() + ' ' + [System.BitConverter]::ToString($sha512.ComputeHash($fs)).Replace('-', '').ToLowerInvariant());" ^
+            "$fs.Close();"
+    ') do (
+        set "package_file_size=%%h"
+        set "package_file_sha512=%%i"
+    )
+    if "!package_file_sha512!"=="" (
+        echo 错误：计算压缩包 SHA512 哈希值失败："!resource_file!"
+        echo.
+        pause
+        exit /b 1
+    )
+
     REM 提取内嵌的 C# 代码
     set "temp_cs=!temp_dir!\program.cs"
     if exist "!temp_cs!" ( del /f /q "!temp_cs!" )
@@ -484,6 +603,8 @@ for %%i in ("!input_file!") do (
     set "origin_file_size_marker=-----ORIGIN FILE SIZE-----"
     set "origin_file_sha512_marker=-----ORIGIN FILE SHA512-----"
     set "origin_file_product_marker=-----ORIGIN FILE PRODUCT-----"
+    set "package_file_size_marker=-----PACKAGE FILE SIZE-----"
+    set "package_file_sha512_marker=-----PACKAGE FILE SHA512-----"
     powershell -NoProfile -Command ^
         "[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;" ^
         "$lines = Get-Content -Encoding UTF8 -LiteralPath $env:script_path;" ^
@@ -499,6 +620,8 @@ for %%i in ("!input_file!") do (
         "    $code[$i] = $code[$i].Replace($env:origin_file_size_marker, $env:file_size);" ^
         "    $code[$i] = $code[$i].Replace($env:origin_file_sha512_marker, $env:file_sha512);" ^
         "    $code[$i] = $code[$i].Replace($env:origin_file_product_marker, $env:base_name);" ^
+        "    $code[$i] = $code[$i].Replace($env:package_file_size_marker, $env:package_file_size);" ^
+        "    $code[$i] = $code[$i].Replace($env:package_file_sha512_marker, $env:package_file_sha512);" ^
         "};" ^
         "$utf8NoBOM = [System.Text.UTF8Encoding]::new($false);" ^
         "[System.IO.File]::WriteAllLines($env:temp_cs, $code, $utf8NoBOM);"
@@ -655,6 +778,8 @@ public static class Program
     private static string originFileName = "-----ORIGIN FILE NAME-----";
     private static long originFileSize = long.Parse("-----ORIGIN FILE SIZE-----");
     private static string originFileSha512 = "-----ORIGIN FILE SHA512-----";
+    private static long packageFileSize = long.Parse("-----PACKAGE FILE SIZE-----");
+    private static string packageFileSha512 = "-----PACKAGE FILE SHA512-----";
 
     private static void ShowError(string msg)
     {
@@ -664,7 +789,7 @@ public static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        string tempRoot = Path.Combine(Path.GetTempPath(), "MyBatch", "cache", originFileSize.ToString(), originFileSha512);
+        string tempRoot = Path.Combine(Path.GetTempPath(), "MyBatch", "cache", packageFileSize.ToString(), packageFileSha512);
         try { if (!Directory.Exists(tempRoot)) Directory.CreateDirectory(tempRoot); } catch { }
         string extracted = Path.Combine(tempRoot, originFileName);
 
@@ -729,10 +854,22 @@ public static class Program
                 {
                     using (var stream = asm.GetManifestResourceStream(resName))
                     using (var zip = new ZipArchive(stream, ZipArchiveMode.Read))
-                    using (var entry = zip.Entries[0].Open())
-                    using (var outp = File.Create(extracted))
                     {
-                        entry.CopyTo(outp);
+                        string rootFull = Path.GetFullPath(tempRoot) + Path.DirectorySeparatorChar;
+                        foreach (var entry in zip.Entries)
+                        {
+                            string rel = entry.FullName.Replace('/', '\\');
+                            if (string.IsNullOrEmpty(rel) || string.IsNullOrEmpty(entry.Name)) continue;
+                            string dest = Path.GetFullPath(Path.Combine(tempRoot, rel));
+                            if (!dest.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) { ShowError("错误：非法的压缩包路径"); return 1; }
+                            string parent = Path.GetDirectoryName(dest);
+                            if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                            using (var entryStream = entry.Open())
+                            using (var outp = File.Create(dest))
+                            {
+                                entryStream.CopyTo(outp);
+                            }
+                        }
                     }
                     if (!File.Exists(extracted)) { ShowError("错误：zip 解压失败"); return 1; }
                 }
@@ -840,3 +977,112 @@ public static class Program
     }
 }
 -----END CSHARP CODE-----
+
+
+
+-----BEGIN POWERSHELL CODE-----
+[System.Console]::OutputEncoding=[System.Text.Encoding]::UTF8;
+$ErrorActionPreference = 'Stop';
+
+function Normalize-Pattern([string]$p) {
+    $p = $p.Trim().Replace('\', '/')
+    while ($p.StartsWith('./')) { $p = $p.Substring(2) }
+    while ($p.EndsWith('/')) { $p = $p.Substring(0, $p.Length - 1) }
+    return $p
+}
+
+function Validate-Pattern([string]$p) {
+    if ([string]::IsNullOrWhiteSpace($p)) { throw '配置中存在空路径' }
+    if ([System.IO.Path]::IsPathRooted($p)) { throw "配置中不允许绝对路径：$p" }
+    if ($p -match '^[A-Za-z]:') { throw "配置中不允许绝对路径：$p" }
+    foreach ($seg in ($p -split '/')) {
+        if ($seg -eq '..') { throw "配置中不允许上级目录：.. ($p)" }
+    }
+}
+
+function Convert-Pattern-ToRegex([string]$p) {
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('^')
+    foreach ($ch in $p.ToCharArray()) {
+        if ($ch -eq '*') { [void]$sb.Append('.*') }
+        else { [void]$sb.Append([System.Text.RegularExpressions.Regex]::Escape([string]$ch)) }
+    }
+    [void]$sb.Append('$')
+    return $sb.ToString()
+}
+
+function Matches-Pattern([string]$rel, [string]$pat) {
+    if ($pat.Contains('*')) {
+        return [System.Text.RegularExpressions.Regex]::IsMatch($rel, (Convert-Pattern-ToRegex $pat), [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+    if ($rel -ieq $pat) { return $true }
+    if ($rel.StartsWith($pat + '/', [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return $false
+}
+
+$inputFile = $env:input_file
+$inputDir = [System.IO.Path]::GetDirectoryName($inputFile)
+$configFile = $env:config_file
+$stageDir = $env:stage_dir
+$listFile = $env:list_file
+$originRel = [System.IO.Path]::GetFileName($inputFile)
+$utf8NoBOM = [System.Text.UTF8Encoding]::new($false)
+
+$include = @()
+$exclude = @()
+if ([System.IO.File]::Exists($configFile)) {
+    $jsonText = [System.IO.File]::ReadAllText($configFile, [System.Text.Encoding]::UTF8)
+    $cfg = ConvertFrom-Json -InputObject $jsonText
+    if ($null -ne $cfg.include) { $include = @($cfg.include) }
+    if ($null -ne $cfg.exclude) { $exclude = @($cfg.exclude) }
+}
+$includeNorm = @()
+foreach ($p in $include) { $np = Normalize-Pattern ([string]$p); Validate-Pattern $np; $includeNorm += $np }
+$excludeNorm = @()
+foreach ($p in $exclude) { $np = Normalize-Pattern ([string]$p); Validate-Pattern $np; $excludeNorm += $np }
+
+$allFiles = @()
+if ($includeNorm.Count -gt 0) {
+    foreach ($f in [System.IO.Directory]::EnumerateFiles($inputDir, '*', [System.IO.SearchOption]::AllDirectories)) {
+        $allFiles += $f.Substring($inputDir.Length).TrimStart('\', '/').Replace('\', '/')
+    }
+}
+
+$selected = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+[void]$selected.Add($originRel)
+foreach ($pat in $includeNorm) {
+    foreach ($rel in $allFiles) {
+        if (Matches-Pattern $rel $pat) { [void]$selected.Add($rel) }
+    }
+}
+$finalList = New-Object 'System.Collections.Generic.List[string]'
+foreach ($rel in $selected) {
+    $excluded = $false
+    if ($rel -ieq $originRel) { $finalList.Add($rel); continue }
+    foreach ($pat in $excludeNorm) {
+        if (Matches-Pattern $rel $pat) { $excluded = $true; break }
+    }
+    if (-not $excluded) { $finalList.Add($rel) }
+}
+$finalList.Sort([StringComparer]::Ordinal)
+
+if ([System.IO.Directory]::Exists($stageDir)) { [System.IO.Directory]::Delete($stageDir, $true) }
+[System.IO.Directory]::CreateDirectory($stageDir) | Out-Null
+
+$fixedTime = [datetime]::new(1980, 1, 1, 0, 0, 0, [System.DateTimeKind]::Utc)
+
+foreach ($rel in $finalList) {
+    $src = [System.IO.Path]::Combine($inputDir, $rel.Replace('/', '\'))
+    $dst = [System.IO.Path]::Combine($stageDir, $rel.Replace('/', '\'))
+    $dstDir = [System.IO.Path]::GetDirectoryName($dst)
+    if (-not [System.IO.Directory]::Exists($dstDir)) { [System.IO.Directory]::CreateDirectory($dstDir) | Out-Null }
+    [System.IO.File]::Copy($src, $dst, $true)
+    [System.IO.File]::SetCreationTimeUtc($dst, $fixedTime)
+    [System.IO.File]::SetLastWriteTimeUtc($dst, $fixedTime)
+    [System.IO.File]::SetLastAccessTimeUtc($dst, $fixedTime)
+}
+
+[System.IO.File]::WriteAllLines($listFile, $finalList, $utf8NoBOM)
+
+Write-Output "package_file_count=$($finalList.Count)"
+-----END POWERSHELL CODE-----
