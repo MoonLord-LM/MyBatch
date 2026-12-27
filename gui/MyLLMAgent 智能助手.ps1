@@ -95,8 +95,10 @@ function Write-File-Tool { param($Arguments, [hashtable]$Config)
     if ($existed) {
         try {
             $backupDir = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'my-llm-agent-backups'); [void][IO.Directory]::CreateDirectory($backupDir)
+            $sourceModified = [IO.File]::GetLastWriteTime($path)
             $backupPath = [IO.Path]::Combine($backupDir, [DateTime]::Now.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8) + [IO.Path]::GetExtension($path))
             [IO.File]::Copy($path, $backupPath, $false)
+            try { [IO.File]::SetLastWriteTime($backupPath, $sourceModified) } catch { }
         } catch { return (New-AgentToolError '备份失败，未写入文件' $path) }
     }
     try {
@@ -105,7 +107,12 @@ function Write-File-Tool { param($Arguments, [hashtable]$Config)
     } catch { return (New-AgentToolError ('文件写入失败: ' + $_.Exception.Message) $path) }
     $info = [IO.FileInfo]::new($path); $lines = if ($content.Length -eq 0) { 0 } else { @($content.Split("`n")).Count }
     $result = [ordered]@{ ok = $true; path = $path; size_bytes = [int64]$info.Length; modified_time = $info.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'); total_lines = $lines; created = (-not $existed) }
-    if ($backupPath) { $result['backup_path'] = $backupPath }
+    if ($backupPath) {
+        $backupInfo = [IO.FileInfo]::new($backupPath)
+        $backupContent = [IO.File]::ReadAllText($backupPath, [Text.Encoding]::UTF8).Replace("`r`n", "`n").Replace("`r", "`n")
+        $backupLines = if ($backupContent.Length -eq 0) { 0 } else { @($backupContent.Split("`n")).Count }
+        $result['backup_path'] = $backupPath; $result['backup_size_bytes'] = [int64]$backupInfo.Length; $result['backup_modified_time'] = $backupInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'); $result['backup_total_lines'] = $backupLines
+    }
     return $result
 }
 
@@ -147,12 +154,28 @@ function Invoke-RunCommand-Tool { param($Arguments, [hashtable]$Config)
         $startInfo.FileName = 'python.exe'; $startInfo.Arguments = '-X utf8 "' + $path + '"' + $argumentSuffix
         $startInfo.EnvironmentVariables['PYTHONUTF8'] = '1'; $startInfo.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
     } else { $startInfo.FileName = $env:ComSpec; $startInfo.Arguments = '/d /s /c "chcp 65001>nul & call "' + $path + '"' + $argumentSuffix + '"' }
-    $stopwatch = [Diagnostics.Stopwatch]::StartNew(); $stdoutBuffer = [BoundedByteBuffer]::new(32768); $stderrBuffer = [BoundedByteBuffer]::new(32768)
+    $stopwatch = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::new(); $process.StartInfo = $startInfo
+    $outputLimitBytes = 512 * 1024
+    $stdoutPath = ''; $stderrPath = ''; $stdoutStream = $null; $stderrStream = $null; $stdoutBuffer = $null; $stderrBuffer = $null; $spilled = $false
     try {
         try { [void]$process.Start() } catch { return (New-AgentToolError ('启动进程失败: ' + $_.Exception.Message) $path @{ arguments = $argumentText }) }
         try { $process.StandardInput.Close() } catch { }
-        $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($stdoutBuffer); $stderrTask = $process.StandardError.BaseStream.CopyToAsync($stderrBuffer)
+        try {
+            $spillDir = [IO.Path]::Combine([IO.Path]::GetTempPath(), 'my-llm-agent-downloads'); [void][IO.Directory]::CreateDirectory($spillDir)
+            $token = [Guid]::NewGuid().ToString('N')
+            $stdoutPath = [IO.Path]::Combine($spillDir, 'stdout-' + $token + '.log'); $stderrPath = [IO.Path]::Combine($spillDir, 'stderr-' + $token + '.log')
+            $stdoutStream = [IO.FileStream]::new($stdoutPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            $stderrStream = [IO.FileStream]::new($stderrPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+            $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($stdoutStream); $stderrTask = $process.StandardError.BaseStream.CopyToAsync($stderrStream)
+        } catch {
+            foreach ($stream in @($stdoutStream, $stderrStream)) { try { if ($null -ne $stream) { $stream.Dispose() } } catch { } }
+            $stdoutStream = $null; $stderrStream = $null
+            foreach ($file in @($stdoutPath, $stderrPath)) { try { if ($file -and [IO.File]::Exists($file)) { [IO.File]::Delete($file) } } catch { } }
+            $stdoutPath = ''; $stderrPath = ''
+            $stdoutBuffer = [BoundedByteBuffer]::new(32768); $stderrBuffer = [BoundedByteBuffer]::new(32768)
+            $stdoutTask = $process.StandardOutput.BaseStream.CopyToAsync($stdoutBuffer); $stderrTask = $process.StandardError.BaseStream.CopyToAsync($stderrBuffer)
+        }
         $timedOut = $false
         while (-not $process.WaitForExit(250)) {
             if ($stopwatch.Elapsed.TotalSeconds -ge $timeout) { $timedOut = $true; break }
@@ -161,14 +184,29 @@ function Invoke-RunCommand-Tool { param($Arguments, [hashtable]$Config)
         if ($timedOut) { Stop-AgentProcessTree $process; [void]$process.WaitForExit(3000) }
         [void]$stdoutTask.Wait(3000); [void]$stderrTask.Wait(3000); $stopwatch.Stop()
         $exitCode = if ($timedOut) { -1 } else { $process.ExitCode }
-        $stdout = [Text.Encoding]::UTF8.GetString($stdoutBuffer.ToArray()); if ($stdout.Length -gt 8000) { $stdout = $stdout.Substring(0, 8000) }
-        $stderr = [Text.Encoding]::UTF8.GetString($stderrBuffer.ToArray()); if ($stderr.Length -gt 8000) { $stderr = $stderr.Substring(0, 8000) }
-        $result = [ordered]@{ ok = ((-not $timedOut) -and $exitCode -eq 0); path = $path; arguments = $argumentText; exit_code = $exitCode; timed_out = $timedOut; working_directory = $workDir; run_time_ms = [int64]$stopwatch.ElapsedMilliseconds; stdout = $stdout; stderr = $stderr }
+        $result = [ordered]@{ ok = ((-not $timedOut) -and $exitCode -eq 0); path = $path; arguments = $argumentText; exit_code = $exitCode; timed_out = $timedOut; working_directory = $workDir; run_time_ms = [int64]$stopwatch.ElapsedMilliseconds }
+        if ($null -ne $stdoutStream) {
+            try { $stdoutStream.Dispose() } catch { }; try { $stderrStream.Dispose() } catch { }
+            $stdoutSize = [int64]0; $stderrSize = [int64]0
+            try { $stdoutSize = [int64]([IO.FileInfo]::new($stdoutPath).Length) } catch { }
+            try { $stderrSize = [int64]([IO.FileInfo]::new($stderrPath).Length) } catch { }
+            if (($stdoutSize + $stderrSize) -ge $outputLimitBytes) {
+                $result['stdout_file'] = $stdoutPath; $result['stdout_size_bytes'] = $stdoutSize; $result['stderr_file'] = $stderrPath; $result['stderr_size_bytes'] = $stderrSize; $spilled = $true
+            } else {
+                $result['stdout'] = [IO.File]::ReadAllText($stdoutPath, [Text.Encoding]::UTF8); $result['stderr'] = [IO.File]::ReadAllText($stderrPath, [Text.Encoding]::UTF8)
+            }
+        } else {
+            $result['stdout'] = [Text.Encoding]::UTF8.GetString($stdoutBuffer.ToArray()); if ($result['stdout'].Length -gt 8000) { $result['stdout'] = $result['stdout'].Substring(0, 8000) }
+            $result['stderr'] = [Text.Encoding]::UTF8.GetString($stderrBuffer.ToArray()); if ($result['stderr'].Length -gt 8000) { $result['stderr'] = $result['stderr'].Substring(0, 8000) }
+        }
         if ($timedOut) { $result['error_message'] = "执行超时: $timeout 秒，进程已终止" }
         return $result
     } finally {
         try { if (-not $process.HasExited) { Stop-AgentProcessTree $process } } catch { }
-        $process.Dispose(); $stdoutBuffer.Dispose(); $stderrBuffer.Dispose()
+        $process.Dispose()
+        foreach ($stream in @($stdoutStream, $stderrStream)) { try { if ($null -ne $stream) { $stream.Dispose() } } catch { } }
+        foreach ($buffer in @($stdoutBuffer, $stderrBuffer)) { try { if ($null -ne $buffer) { $buffer.Dispose() } } catch { } }
+        if (-not $spilled) { foreach ($file in @($stdoutPath, $stderrPath)) { try { if ($file -and [IO.File]::Exists($file)) { [IO.File]::Delete($file) } } catch { } } }
     }
 }
 
@@ -251,20 +289,28 @@ function Get-AgentToolDefinitions {
 
 function Get-AgentSystemPrompt { param([hashtable]$Config)
     return @"
-你是一个 LLM Agent 智能助手，可以调用工具完成任务。
+你是一个 LLM Agent 智能助手，可以调用 LLM 工具完成任务。
 可用工具：read_file（读取文件）、write_file（写入文件）、run_command（执行本地程序或脚本）、ask_user（询问用户）。
-需要用户确认同意或补充信息时，使用 ask_user 提问，不要替用户做重要的选择；关键信息或命令结果使用工具确认，不要凭空猜测；最终回答使用和用户提问相同的语言。
-可以组合使用工具，编写脚本（batch / powershell / python）或访问互联网完成任务。
+
+需要用户确认同意或补充信息时，使用 ask_user 提问，不要替用户做重要的选择。
+对于关键的外部信息，或者命令执行的效果，使用工具进行确认，不做凭空猜测。
+最终回答时，使用和用户提问相同的语言。
+
+为了完成复杂的任务：
+1. 可以组合使用可用工具
+2. 可以尝试使用系统内的各种命令、软件、组件等
+3. 可以尝试编写 powershell、batch、python 脚本代码等
+4. 可以尝试访问互联网获取需要的数据或软件等
 
 当前日期：$([DateTime]::Now.ToString('yyyy-MM-dd'))
 操作系统：$([Environment]::OSVersion.VersionString)
 工作目录：$([string]$Config['workingDirectory'])
 临时文件夹：$([IO.Path]::GetTempPath())
 
-以下规范必须遵守（除非用户明确同意）：
+需要注意，后续的所有操作，都必须严格按照以下规范执行，除非得到用户的额外确认和明确同意：
 1. 只允许在当前工程所在文件夹和系统临时文件夹内新增、修改、删除文件，禁止直接访问其它文件夹的文件
 2. 禁止执行关机、重启操作，禁止关停重要的应用程序或系统服务
-3. 禁止修改当前工程的代码记录（如 Git Commit、Revert 等）
+3. 禁止修改当前工程的代码记录。例如禁止执行 Git Commit、Revert 等命令
 "@
 }
 
@@ -745,10 +791,11 @@ $server = $null; $mainForm = $null
 try { $server = Start-AgentServer -ScriptPath $PSCommandPath -WebRoot $webRoot -State $serverState } catch { Stop-MyLLMAgent $_ }
 
 try {
-    $webViewDir = [IO.Path]::Combine($scriptDirectory, 'lib', 'webview2')
+    $webViewDir = [IO.Path]::Combine($scriptDirectory, 'webview2')
     Add-Type -Path ([IO.Path]::Combine($webViewDir, 'Microsoft.Web.WebView2.Core.dll'))
     Add-Type -Path ([IO.Path]::Combine($webViewDir, 'Microsoft.Web.WebView2.WinForms.dll'))
-    $env:PATH = [IO.Path]::Combine($webViewDir, 'x64') + ';' + $env:PATH
+    $webViewArch = switch ([Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()) { 'X86' { 'x86' } 'Arm64' { 'arm64' } default { 'x64' } }
+    $env:PATH = [IO.Path]::Combine($webViewDir, $webViewArch) + ';' + $env:PATH
 
     $screenBounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
     $scale = [Math]::Min($screenBounds.Width / 1920.0, $screenBounds.Height / 1080.0); if ($scale -lt 1) { $scale = 1.0 }
