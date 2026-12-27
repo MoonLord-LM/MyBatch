@@ -743,7 +743,13 @@
       let submitting = false;
       let expired = false;
       let closed = false;
-      let remaining = typeof payload.timeout_seconds === 'number' && payload.timeout_seconds > 0 ? Math.floor(payload.timeout_seconds) : 0;
+      const timeoutMs = (typeof payload.timeout_seconds === 'number' && payload.timeout_seconds > 0 ? Math.floor(payload.timeout_seconds) : 0) * 1000;
+      const serverExpiresMs = typeof payload.expires_at === 'number' && payload.expires_at > 0 ? payload.expires_at * 1000 : 0;
+      let expiresAt = serverExpiresMs;
+      if (timeoutMs > 0) {
+        const localExpires = Date.now() + timeoutMs;
+        expiresAt = expiresAt > 0 ? Math.min(expiresAt, localExpires) : localExpires;
+      }
       let countdownTimer = null;
       function setDisabled(disabled) {
         controls.forEach(function (control) { control.disabled = disabled; });
@@ -754,16 +760,25 @@
           countdownTimer = null;
         }
       }
+      function onVisibilityChange() {
+        if (!document.hidden) renderCountdown();
+      }
       function renderCountdown() {
+        if (expired || closed) return;
+        const remaining = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
         if (remaining > 0) {
           status.textContent = '等待你的回答…（剩余 ' + remaining + ' 秒）';
           return;
         }
         expired = true;
+        stopCountdown();
+        setDisabled(true);
         removeCard();
       }
       function removeCard() {
         stopCountdown();
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        window.removeEventListener('focus', renderCountdown);
         if (card.parentNode) card.parentNode.removeChild(card);
       }
       closeButton.addEventListener('click', function () {
@@ -776,12 +791,11 @@
           body: JSON.stringify({ id: payload.id, action: 'cancel' })
         }).catch(function () {});
       });
-      if (remaining > 0) {
+      if (expiresAt > 0) {
+        document.addEventListener('visibilitychange', onVisibilityChange);
+        window.addEventListener('focus', renderCountdown);
+        countdownTimer = window.setInterval(renderCountdown, 500);
         renderCountdown();
-        countdownTimer = window.setInterval(function () {
-          remaining -= 1;
-          renderCountdown();
-        }, 1000);
       }
       async function submitAnswer(answer, chosen) {
         if (submitting || expired || closed) return;
@@ -806,12 +820,13 @@
             throw requestError;
           }
           stopCountdown();
-          status.textContent = answer ? '已提交：' + answer : '已提交';
-          window.setTimeout(removeCard, 1500);
+          removeCard();
         } catch (error) {
           submitting = false;
           if (error && error.status === 410) {
             expired = true;
+            stopCountdown();
+            setDisabled(true);
             removeCard();
             return;
           }
@@ -1040,7 +1055,6 @@
 
         const requestedModel = new URLSearchParams(window.location.search).get('model') || '';
         const previous = modelEl.value;
-        modelLoadFailed = false;
         models = loaded;
         modelEl.replaceChildren();
         models.forEach(function (model) {
@@ -1080,17 +1094,11 @@
       return text.replace(/^(?:[ \t]*(?:\r\n|\r|\n))+/, '').replace(/(?:(?:\r\n|\r|\n)[ \t]*)+$/, '');
     }
 
-    function extractResponseText(payload) {
-      if (payload && payload.error) {
-        const error = payload.error;
-        const requestError = new Error(typeof error === 'string' ? error : (error.message || error.type || error.code || JSON.stringify(error)));
-        requestError.responseBody = typeof error === 'string' ? error : JSON.stringify(error, null, 4);
-        throw requestError;
-      }
-      const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
-      if (!choice) return '';
-      const message = choice.message || choice.delta || {};
-      return contentText(message.content);
+    function throwResponseError(payload) {
+      const error = payload.error;
+      const requestError = new Error(typeof error === 'string' ? error : (error.message || error.type || error.code || JSON.stringify(error)));
+      requestError.responseBody = typeof error === 'string' ? error : JSON.stringify(error, null, 4);
+      throw requestError;
     }
 
     function collectAnswerText(replyView) {
@@ -1101,15 +1109,6 @@
         if (text) parts.push(text);
       });
       return parts.join('\n\n');
-    }
-
-    function collectFinalReasoning(replyView) {
-      let reasoning = '';
-      replyView.steps.forEach(function (step) {
-        if (!step.content) return;
-        reasoning = step.reasoning && step.reasoning.text ? step.reasoning.text : '';
-      });
-      return reasoning;
     }
 
     function renderContentBlocks(replyView) {
@@ -1163,41 +1162,13 @@
 
     async function readCompletion(response, replyView) {
       function appendMessageDelta(update) {
-        const reasoning = update.reasoning_content != null ? update.reasoning_content : update.reasoning;
-        if (reasoning) appendReasoning(replyView, reasoning);
+        if (update.reasoning_content != null) appendReasoning(replyView, update.reasoning_content);
         if (update.content != null) appendContent(replyView, update.content);
       }
 
       function deltaHasOutput(update) {
-        const reasoning = update.reasoning_content != null ? update.reasoning_content : update.reasoning;
+        const reasoning = update.reasoning_content;
         return (reasoning != null && contentText(reasoning) !== '') || (update.content != null && contentText(update.content) !== '');
-      }
-
-      function applyCompletePayload(raw) {
-        const payload = JSON.parse(raw);
-        if (payload && payload.error) extractResponseText(payload);
-        const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
-        const message = choice && (choice.message || choice.delta) ? (choice.message || choice.delta) : {};
-        const payloadTrace = payload && Array.isArray(payload.agent_trace) ? payload.agent_trace : [];
-        if (payloadTrace.length) reconcileTrace(replyView, payloadTrace);
-        appendMessageDelta(message);
-        return {
-          text: collectAnswerText(replyView),
-          finishReason: choice && choice.finish_reason ? choice.finish_reason : '',
-          trace: payloadTrace
-        };
-      }
-
-      if (!response.body || !response.body.getReader) {
-        const raw = await response.text();
-        try { return applyCompletePayload(raw); }
-        catch (error) {
-          if (error instanceof SyntaxError) {
-            appendContent(replyView, raw.trim());
-            return { text: collectAnswerText(replyView), finishReason: '', trace: [] };
-          }
-          throw error;
-        }
       }
 
       const reader = response.body.getReader();
@@ -1208,6 +1179,7 @@
       let sawData = false;
       let finishReason = '';
       let trace = [];
+      let agentMessages = [];
 
       function handleEvent(data) {
         if (!data || data === '[DONE]') return;
@@ -1228,8 +1200,9 @@
           error.responseBody = formatErrorBody(payload.body);
           throw error;
         }
-        if (payload && payload.error) extractResponseText(payload);
+        if (payload && payload.error) throwResponseError(payload);
         if (payload && Array.isArray(payload.agent_trace)) trace = payload.agent_trace;
+        if (payload && Array.isArray(payload.agent_messages)) agentMessages = payload.agent_messages;
         const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
         if (!choice) return;
         if (choice.finish_reason) finishReason = choice.finish_reason;
@@ -1270,16 +1243,14 @@
       if (buffer) processLine(buffer);
       if (dataLines.length) handleEvent(dataLines.join('\n'));
 
-      if (!sawData) {
-        try {
-          const result = applyCompletePayload(rawBody);
-          return { text: result.text, finishReason: result.finishReason || finishReason, trace: result.trace.length ? result.trace : trace };
-        } catch (error) {
-          if (!(error instanceof SyntaxError)) throw error;
-          appendContent(replyView, rawBody.trim());
-        }
-      }
-      return { text: collectAnswerText(replyView), finishReason: finishReason, trace: trace };
+      if (!sawData) appendContent(replyView, rawBody.trim());
+      return { text: collectAnswerText(replyView), finishReason: finishReason, trace: trace, agentMessages: agentMessages };
+    }
+
+    function hideEmptyAssistant(replyView) {
+      if (replyView.item.hidden) return;
+      const hasBlocks = Array.from(replyView.item.children).some(function (el) { return el !== replyView.modelMeta; });
+      if (!hasBlocks) replyView.item.hidden = true;
     }
 
     function finalizeReplyAttempt(replyView, beforeEl) {
@@ -1333,6 +1304,8 @@
         const model = ordered[index];
         const next = ordered[index + 1] || null;
         const assistantItem = replyView.item;
+        modelEl.value = model.id;
+        syncModel();
         replyView.modelLabel = modelLabel(model);
         beginReplyAttempt(replyView);
         ensureModelMeta(replyView);
@@ -1346,7 +1319,8 @@
             body: JSON.stringify({
               model: model.id,
               messages: requestMessages,
-              stream: true
+              stream: true,
+              stream_options: { include_usage: true }
             }),
             signal: signal
           });
@@ -1366,7 +1340,7 @@
           } else {
             try {
               const result = await readCompletion(response, replyView);
-              return { model: model, answer: result.text, finishReason: result.finishReason, trace: result.trace || [] };
+              return { model: model, answer: result.text, finishReason: result.finishReason, trace: result.trace || [], agentMessages: result.agentMessages || [] };
             } catch (error) {
               if (error && error.name === 'AbortError') throw error;
               failure = error;
@@ -1380,8 +1354,6 @@
           if (failure && typeof failure === 'object') failure.modelLabel = modelLabel(model);
           throw failure || new Error('<请求失败>');
         }
-        modelEl.value = next.id;
-        syncModel();
         addAttemptError(failure, model, assistantItem);
         addNoticeBubble(model.id + ' ' + failureReason + '，切换 ' + next.id, assistantItem);
         continue;
@@ -1417,10 +1389,12 @@
       try {
         const result = await requestWithFallback(requestMessages, replyView, controller.signal);
         const answer = result.answer;
-        const assistantMessage = { role: 'assistant', content: answer };
-        const reasoningContent = collectFinalReasoning(replyView);
-        if (reasoningContent) assistantMessage.reasoning_content = reasoningContent;
-        messages.push(assistantMessage);
+        const agentMessages = Array.isArray(result.agentMessages) ? result.agentMessages : [];
+        if (agentMessages.length) {
+          agentMessages.forEach(function (message) { messages.push(message); });
+        } else {
+          messages.push({ role: 'assistant', content: answer });
+        }
         conversationRecords.push({
           '用户输入': text,
           '模型名称': modelLabel(result.model),
@@ -1453,23 +1427,13 @@
           });
           removePlaceholder(replyView);
           closeProcessBlocks(replyView);
-          if (!assistant.item.hidden) {
-            const hasBlocks = Array.from(assistant.item.children).some(function (el) {
-              return el !== replyView.modelMeta;
-            });
-            if (!hasBlocks) assistant.item.hidden = true;
-          }
+          hideEmptyAssistant(replyView);
           addNoticeBubble(interruptedReply, null);
           return;
         }
         if (messages.length && messages[messages.length - 1].role === 'user') messages.pop();
         removePlaceholder(replyView);
-        if (!assistant.item.hidden) {
-          const hasBlocks = Array.from(assistant.item.children).some(function (el) {
-            return el !== replyView.modelMeta;
-          });
-          if (!hasBlocks) assistant.item.hidden = true;
-        }
+        hideEmptyAssistant(replyView);
         const modelText = error && error.modelLabel ? '模型：' + error.modelLabel : '';
         addErrorBubble(error && error.message ? error.message : '<请求失败>', modelText);
         if (error && error.responseBody) addErrorBubble(error.responseBody);

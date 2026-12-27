@@ -193,8 +193,9 @@
         <tr><td>增量 chunk</td><td><code>choices[0].delta</code> 中的 <code>reasoning_content</code>（推理过程）与 <code>content</code>（正文）。</td></tr>
         <tr><td><code>agent_tool</code></td><td>工具开始 / 结束事件：<code>index</code>、<code>round</code>、<code>name</code>、<code>arguments</code>，结束时带 <code>result</code>。</td></tr>
         <tr><td><code>agent_ask_user</code></td><td>向用户提问：<code>id</code>、<code>question</code>、<code>options</code>、<code>timeout_seconds</code>、<code>expires_at</code>。</td></tr>
-        <tr><td>结束帧 / 异常</td><td>结束帧带 <code>finish_reason</code> 与 <code>agent_trace</code>（上游返回 usage 时追加 usage 帧）；已开始输出后出错改发 <code>agent_error</code>（<code>status</code>、<code>body</code>）。</td></tr>
+        <tr><td>结束帧 / 异常</td><td>结束帧带 <code>finish_reason</code>、<code>agent_trace</code> 与 <code>agent_messages</code>（上游返回 usage 时追加 usage 帧）；已开始输出后出错改发 <code>agent_error</code>（<code>status</code>、<code>body</code>）。</td></tr>
       </table></div>
+      <p><code>agent_messages</code> 为本轮工具循环产生的 assistant / tool 消息，调用方将其追加到对话历史即可在下一轮保留完整的工具调用上下文。</p>
       <p class="muted">参数错误返回 400 / 404；上游失败时透传上游状态码与错误体（否则返回 <code>error.message</code>）；页面据此自动切换下一个模型重试。</p>
     </section>
 
@@ -208,7 +209,7 @@
 
     <section class="card" id="tools">
       <h2>工具清单</h2>
-      <p>以下 4 个工具会随每次模型请求以 function calling 定义发送给上游。工具统一返回 JSON 对象：成功为 <code>{ "ok": true, ... }</code>，失败为 <code>{ "ok": false, "error": "..." }</code>；相对路径均相对当前工作目录解析。</p>
+      <p>以下 4 个工具会随每次模型请求以 function calling 定义发送给上游。工具统一返回 JSON 对象：<code>ok</code> 表示是否成功，<code>error_message</code> 为失败原因，<code>cost_time_ms</code> 为耗时；相对路径均相对当前工作目录解析。</p>
 
       <div class="tool" id="tool-read-file">
         <h3>read_file</h3>
@@ -217,21 +218,21 @@
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
           <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>文件路径，绝对路径或相对工作目录。</td></tr>
         </table></div>
-        <p>返回字段：<code>ok</code>、<code>path</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>content</code>（换行统一为 <code>\n</code>）；文件过大时附带 <code>size_bytes</code>，二进制文件附带 <code>is_binary: true</code> 与 <code>error</code>。</p>
+        <p>返回字段：<code>ok</code>、<code>path</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>total_lines</code>、<code>content</code>（换行统一为 <code>\n</code>）；文件过大时附带 <code>size_bytes</code>，二进制文件附带 <code>is_binary: true</code> 与 <code>error_message</code>。</p>
       </div>
 
       <div class="tool" id="tool-write-file">
         <h3>write_file</h3>
-        <p>写入文本文件（不存在则创建，已存在则覆盖全部内容）；修改已有文件前自动备份到 <code>%TEMP%\my-llm-agent-backups\yyyyMMdd-HHmmss-xxxx.ext</code>，并在结果中返回 <code>backup</code> 路径。统一以 UTF-8（无 BOM）写入，换行统一为 <code>\n</code>。</p>
+        <p>写入文本文件（不存在则创建，已存在则覆盖全部内容）；修改已有文件前自动备份到 <code>%TEMP%\my-llm-agent-backups\yyyyMMdd-HHmmss-xxxx.ext</code>，并在结果中返回 <code>backup_path</code>。统一以 UTF-8（无 BOM）写入，换行统一为 <code>\n</code>。</p>
         <div class="table-wrap"><table>
           <tr><th>参数</th><th>必填</th><th>说明</th></tr>
           <tr><td><code>path</code></td><td><span class="tag required">必填</span></td><td>文件路径，绝对路径或相对工作目录。</td></tr>
           <tr><td><code>content</code></td><td><span class="tag required">必填</span></td><td>要写入的完整文本内容，可为空字符串。</td></tr>
         </table></div>
-        <p>返回字段：<code>ok</code>、<code>path</code>、<code>created</code>、<code>backup</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>total_lines</code>。</p>
+        <p>返回字段：<code>ok</code>、<code>path</code>、<code>size_bytes</code>、<code>modified_time</code>、<code>total_lines</code>、<code>created</code>，覆盖已有文件时附带 <code>backup_path</code>。</p>
       </div>
 
-      <div class="tool" id="tool-run-file">
+      <div class="tool" id="tool-run-command">
         <h3>run_command</h3>
         <p>执行本地可执行文件或脚本，返回退出码与输出；工作目录为当前 Agent 工作目录，不弹出窗口。</p>
         <div class="table-wrap"><table>
@@ -240,7 +241,7 @@
           <tr><td><code>arguments</code></td><td><span class="tag optional">可选</span></td><td>传给程序或脚本的参数字符串，原样传递，默认空。</td></tr>
           <tr><td><code>timeout</code></td><td><span class="tag optional">可选</span></td><td>执行超时时间（单位秒，范围 1-3600，默认 60 秒）；超时会结束整个进程树并返回 <code>timed_out: true</code>、<code>exit_code: -1</code>。</td></tr>
         </table></div>
-        <p>返回字段：<code>ok</code>（退出码为 0 且未超时）、<code>path</code>、<code>arguments</code>、<code>exit_code</code>、<code>timed_out</code>、<code>stdout</code>、<code>stderr</code>、<code>duration_ms</code>、<code>working_directory</code>，超时额外返回 <code>error</code>；<code>stdout</code> / <code>stderr</code> 各截断为最多 8000 字符。</p>
+        <p>返回字段：<code>ok</code>（退出码为 0 且未超时）、<code>path</code>、<code>arguments</code>、<code>exit_code</code>、<code>timed_out</code>、<code>working_directory</code>、<code>run_time_ms</code>、<code>stdout</code>、<code>stderr</code>，超时额外返回 <code>error_message</code>；<code>stdout</code> / <code>stderr</code> 各截断为最多 8000 字符。</p>
       </div>
 
       <div class="tool" id="tool-ask-user">
@@ -251,7 +252,7 @@
           <tr><td><code>question</code></td><td><span class="tag required">必填</span></td><td>要向用户提出的问题。</td></tr>
           <tr><td><code>options</code></td><td><span class="tag optional">可选</span></td><td>选项字符串数组（去除首尾空白、忽略空项，用户也可以不选而手动输入）。</td></tr>
         </table></div>
-        <p>返回：成功 <code>{ "ok": true, "answer": "用户回答" }</code>；关闭卡片 <code>{ "ok": false, "cancelled": true, "error": "用户已取消回答" }</code>；超时 <code>{ "ok": false, "cancelled": true, "error": "等待用户回答超时" }</code>。</p>
+        <p>返回：成功 <code>{ "ok": true, "answer": "用户回答" }</code>；关闭卡片 <code>{ "ok": false, "error_message": "用户已取消回答" }</code>；超时 <code>{ "ok": false, "error_message": "等待用户回答超时" }</code>。</p>
       </div>
     </section>
 
