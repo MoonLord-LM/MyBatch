@@ -715,6 +715,7 @@ using System.Threading;
 using System.Threading.Tasks;
 public static class AgentNative {
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 }
 public sealed class BoundedByteBuffer : MemoryStream {
     private readonly int _max;
@@ -726,7 +727,9 @@ public sealed class BoundedByteBuffer : MemoryStream {
     public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) { Write(buffer, offset, count); return Task.CompletedTask; }
 }
 '@
-    [void][AgentNative]::SetProcessDpiAwarenessContext([IntPtr](-4))
+    $dpiAware = $false
+    try { $dpiAware = [AgentNative]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch { }
+    if (-not $dpiAware) { [void][AgentNative]::SetProcessDPIAware() }
 } catch { Stop-MyLLMAgent $_ }
 
 $scriptDirectory = $PSScriptRoot
@@ -747,7 +750,10 @@ try {
     Add-Type -Path ([IO.Path]::Combine($webViewDir, 'Microsoft.Web.WebView2.WinForms.dll'))
     $env:PATH = [IO.Path]::Combine($webViewDir, 'x64') + ';' + $env:PATH
 
-    $mainForm = [Windows.Forms.Form]::new(); $mainForm.Text = 'MyLLMAgent'; $mainForm.Size = [Drawing.Size]::new(1380, 1000); $mainForm.MinimumSize = [Drawing.Size]::new(960, 640)
+    $screenBounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $scale = [Math]::Min($screenBounds.Width / 1920.0, $screenBounds.Height / 1080.0); if ($scale -lt 1) { $scale = 1.0 }
+    $windowWidth = [int][Math]::Round(600 * $scale); $windowHeight = [int][Math]::Round($windowWidth * 4 / 3)
+    $mainForm = [Windows.Forms.Form]::new(); $mainForm.Text = 'MyLLMAgent'; $mainForm.AutoScaleMode = [Windows.Forms.AutoScaleMode]::None; $mainForm.Size = [Drawing.Size]::new($windowWidth, $windowHeight); $mainForm.MinimumSize = [Drawing.Size]::new($windowWidth, $windowHeight)
     $mainForm.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen; $mainForm.BackColor = [Drawing.Color]::FromArgb(250, 250, 250)
     $script:agentMainForm = $mainForm; $script:agentBaseUrl = [string]$server.BaseUrl; $script:agentTabs = [Collections.Generic.List[object]]::new(); $script:agentActiveTab = $null; $script:agentTabCounter = 0
     $script:agentWebViewUserData = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'MyLLMAgent', 'WebView2'); [void][IO.Directory]::CreateDirectory($script:agentWebViewUserData); $script:agentWebViewEnv = $null
