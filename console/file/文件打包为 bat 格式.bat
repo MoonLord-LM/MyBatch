@@ -108,7 +108,14 @@ for %%i in ("!input_file!") do (
     set "file_name_ext=%%~nxi"
     setlocal enabledelayedexpansion
 
+    set "file_size=-1"
     for /f %%s in ('powershell -NoProfile -Command "try { ([System.IO.FileInfo]($env:input_file)).Length } catch { -1 }"') do set "file_size=%%s"
+    if "!file_size!"=="-1" (
+        echo 错误：文件大小获取失败："!input_file!"
+        echo.
+        pause
+        exit /b 1
+    )
     echo 原始大小：!file_size! 字节
     echo.
 
