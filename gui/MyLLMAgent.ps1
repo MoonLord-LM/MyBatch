@@ -208,7 +208,7 @@ function Write-AgentPing { param([hashtable]$Config)
 }
 
 function Write-AgentToolEvent { param([hashtable]$Config, [int]$Index, [int]$Round, [string]$Name, $Arguments, $Result)
-    $payload = [ordered]@{ type = 'agent_tool'; index = $Index; round = $Round; name = $(if ($Name) { $Name } else { '未知工具' }); arguments = $Arguments }
+    $payload = [ordered]@{ type = 'agent_tool'; index = $Index; round = $Round; name = $Name; arguments = $Arguments }
     if ($null -ne $Result) { $payload['result'] = $Result }
     Write-AgentSseEvent $Config $payload
 }
@@ -219,7 +219,7 @@ function Invoke-AgentModelRequest { param([object[]]$Messages, [hashtable]$Confi
     $payload['model'] = [string]$Config['model']; $payload['messages'] = @($Messages); $payload['tools'] = @(Get-AgentToolDefinitions); $payload['tool_choice'] = 'auto'; $payload['stream'] = $true; $payload['stream_options'] = @{ include_usage = $true }
     $bodyBytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonText $payload 50)); $response = $null
     try {
-        $request = [Net.HttpWebRequest]::Create([string]$Config['baseUrl'] + '/chat/completions')
+        $request = [Net.HttpWebRequest]::Create([string]$Config['chatUrl'])
         $request.Method = 'POST'; $request.Accept = 'text/event-stream'; $request.UserAgent = 'MyLLMAgent/1.0'; $request.ContentType = 'application/json; charset=utf-8'; $request.ContentLength = $bodyBytes.Length
         $request.Timeout = [Threading.Timeout]::Infinite; $request.ReadWriteTimeout = [Threading.Timeout]::Infinite
         if ($request.RequestUri.IsLoopback) { $request.Proxy = $null }
@@ -245,11 +245,11 @@ function Invoke-AgentModelRequest { param([object[]]$Messages, [hashtable]$Confi
                 $deltaReasoning = ConvertTo-AgentText $delta.reasoning_content; $deltaContent = ConvertTo-AgentText $delta.content
                 if ($deltaReasoning) { [void]$reasoning.Append($deltaReasoning) }
                 if ($deltaContent) { [void]$text.Append($deltaContent) }
-                $toolDeltas = @($delta.tool_calls | Where-Object { $null -ne $_ })
-                if ($toolDeltas.Count -gt 0) {
-                    $toolRound = $true
+                if ($null -ne $delta.tool_calls) {
+                    $toolDeltas = @($delta.tool_calls)
                     for ($i = 0; $i -lt $toolDeltas.Count; $i++) {
-                        $toolDelta = $toolDeltas[$i]; $toolIndex = if ($null -ne $toolDelta.index) { [int]$toolDelta.index } else { $i }
+                        $toolDelta = $toolDeltas[$i]; if ($null -eq $toolDelta) { continue }
+                        $toolRound = $true; $toolIndex = if ($null -ne $toolDelta.index) { [int]$toolDelta.index } else { $i }
                         if (-not $tools.ContainsKey($toolIndex)) { $tools[$toolIndex] = @{ id = ''; name = ''; arguments = '' } }
                         $entry = $tools[$toolIndex]; if ($toolDelta.id) { $entry.id = [string]$toolDelta.id }
                         if ($null -ne $toolDelta.function) {
@@ -306,7 +306,7 @@ function Get-AgentSystemPrompt { param([hashtable]$Config)
     return @"
 你是一个 LLM Agent 智能助手，可以调用工具完成任务。
 可用工具：read_file（读取文件）、write_file（写入文件）、run_command（执行本地程序或脚本）、ask_user（询问用户）。
-需要确认方案或补充信息时用 ask_user 提问；关键信息或命令结果用工具确认，不要凭空猜测；最终回答使用和用户提问相同的语言。
+需要确认同意或补充信息时用 ask_user 提问，不要替用户做重要的选择；关键信息或命令结果用工具确认，不要凭空猜测；最终回答使用和用户提问相同的语言。
 可以组合使用工具，编写脚本（batch / powershell / python）或访问互联网完成任务。
 
 当前日期：$([DateTime]::Now.ToString('yyyy-MM-dd'))
@@ -337,7 +337,7 @@ function Invoke-AskUserTool { param($Arguments, [hashtable]$Config, $AskStore = 
     $slot = [hashtable]::Synchronized(@{ answered = $false; cancelled = $false; answer = ''; createdAt = $createdAt; timeoutSeconds = $timeoutSeconds })
     try { $AskStore[$askId] = $slot } catch { return (New-AgentToolError '提问保存失败') }
     try {
-        Write-AgentSseEvent $Config ([ordered]@{ type = 'agent_ask_user'; id = $askId; question = $question.Trim(); options = @($options); expires_at = [long]($createdAt + $timeoutSeconds); timeout_seconds = $timeoutSeconds })
+        Write-AgentSseEvent $Config ([ordered]@{ type = 'agent_ask_user'; id = $askId; question = $question.Trim(); options = @($options); expires_at = [long]($createdAt + $timeoutSeconds); wait_seconds = $timeoutSeconds })
         $deadline = [DateTime]::UtcNow.AddSeconds($timeoutSeconds)
         while ([DateTime]::UtcNow -lt $deadline) {
             if ([bool]$slot['answered']) { return [ordered]@{ ok = $true; answer = [string]$slot['answer'] } }
@@ -413,13 +413,11 @@ function Get-AgentModelsJsonOptions { param([string]$JsonPath)
         $config = [IO.File]::ReadAllText($JsonPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
         foreach ($item in @($config.models)) {
             if ($null -eq $item -or ($item.supportsToolCall -is [bool] -and -not $item.supportsToolCall)) { continue }
-            $modelId = ([string]$item.id).Trim(); $rawUrl = [string]$item.url
-            if (-not $modelId -or -not $rawUrl) { continue }
-            $baseUrl = [regex]::Replace($rawUrl.Trim().TrimEnd('/'), '(?i)/(chat/completions|models)$', '').TrimEnd('/')
-            if ($baseUrl -notmatch '(?i)/v\d+[a-z0-9.]*$') { $baseUrl += '/v1' }
-            if ($baseUrl -notmatch '(?i)^https?://') { continue }
+            $modelId = ([string]$item.id).Trim(); $chatUrl = [regex]::Replace(([string]$item.url).Trim().TrimEnd('/'), '(?i)/models$', '')
+            if (-not $modelId -or $chatUrl -notmatch '(?i)^https?://') { continue }
+            if ($chatUrl -notmatch '(?i)/chat/completions$') { if ($chatUrl -notmatch '(?i)/v\d+[a-z0-9.]*$') { $chatUrl += '/v1' }; $chatUrl += '/chat/completions' }
             $name = [string]$item.name; if (-not $name) { $name = [string]$item.vendor }
-            $options += @{ id = $modelId; name = $name; vendor = [string]$item.vendor; baseUrl = $baseUrl; apiKey = [string]$item.apiKey; desc = [string]$item.desc }
+            $options += @{ id = $modelId; name = $name; vendor = [string]$item.vendor; chatUrl = $chatUrl; apiKey = [string]$item.apiKey; desc = [string]$item.desc }
         }
         if ($options.Count -eq 0) { return @{ ok = $false; error = 'config invalid' } }
         return @{ ok = $true; options = $options }
@@ -461,7 +459,7 @@ function Invoke-AgentServerModels { param($Context, [hashtable]$State)
     if (-not [bool]$options.ok) { Send-AgentHttpError $Context 500 ([string]$options.error); return }
     $defaultId = [string]$State['defaultModel']; $data = @(); $seen = @{}
     foreach ($option in @($options.options)) {
-        $id = [string]$option.id; if ([string]::IsNullOrWhiteSpace($id) -or $seen.ContainsKey($id)) { continue }
+        $id = [string]$option.id; if ($seen.ContainsKey($id)) { continue }
         $seen[$id] = $true; $entry = [ordered]@{ id = $id; object = 'model'; created = 0; owned_by = [string]$option.name }
         if ($defaultId -and $id -eq $defaultId) { $data = @($entry) + $data } else { $data += $entry }
     }
@@ -520,7 +518,7 @@ function Invoke-AgentServerChat { param($Context, [hashtable]$State)
     foreach ($property in $request.PSObject.Properties) { if ($property.Name -notin @('model', 'messages', 'stream', 'stream_options', 'tools', 'tool_choice')) { $extras[$property.Name] = $property.Value } }
     $completionId = 'chatcmpl-' + [Guid]::NewGuid().ToString('N').Substring(0, 20); $createdAt = [long][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $sse = @{ sseStarted = $false; assistantId = $completionId; created = $createdAt; model = [string]$model.id; roleSent = $false; lastWrite = [DateTime]::UtcNow }
-    $config = @{ baseUrl = [string]$model.baseUrl; apiKey = [string]$model.apiKey; model = [string]$model.id; workingDirectory = [string]$State['workingDirectory']; extras = $extras; context = $Context; sse = $sse; aborted = $false }
+    $config = @{ chatUrl = [string]$model.chatUrl; apiKey = [string]$model.apiKey; model = [string]$model.id; workingDirectory = [string]$State['workingDirectory']; extras = $extras; context = $Context; sse = $sse; aborted = $false }
     try { $turn = Invoke-AgentTurn -History @($history.ToArray()) -Config $config -AskStore $State['asks'] }
     catch {
         if ([bool]$config['aborted']) { Add-AgentLogRecord $State $request 499 'client aborted'; try { $Context.Response.Close() } catch { }; return }
@@ -670,7 +668,6 @@ function Add-AgentTab {
     $button.FlatStyle = [Windows.Forms.FlatStyle]::Flat; $button.FlatAppearance.BorderSize = 0; $button.FlatAppearance.MouseOverBackColor = [Drawing.Color]::FromArgb(226, 230, 237)
     $button.TextAlign = [Drawing.ContentAlignment]::MiddleLeft; $button.AutoEllipsis = $true; $button.Cursor = [Windows.Forms.Cursors]::Hand
     $view = [Microsoft.Web.WebView2.WinForms.WebView2]::new(); $view.Dock = [Windows.Forms.DockStyle]::Fill; $view.Visible = $false
-    $view.CreationProperties = [Microsoft.Web.WebView2.WinForms.CoreWebView2CreationProperties]::new(); $view.CreationProperties.UserDataFolder = $script:agentWebViewUserData
     $tab = @{ Id = $tabId; Title = "会话 $tabId"; Button = $button; View = $view; Model = $preferredModel; Url = $pageUrl }
     $button.Tag = $tab; $view.Tag = $tab
     $button.Add_MouseDown({ param($sender, $e) if ($e.Button -ne [Windows.Forms.MouseButtons]::Left) { return }; if ($e.X -ge ($sender.Width - 26)) { Close-AgentTab $sender.Tag } else { Show-AgentTab $sender.Tag } })
@@ -694,7 +691,7 @@ function Add-AgentTab {
     })
     $script:agentTabs.Add($tab); $script:agentTabStrip.Controls.Add($button); $script:agentTabStrip.Controls.SetChildIndex($script:agentAddButton, $script:agentTabStrip.Controls.Count - 1)
     $script:agentContentPanel.Controls.Add($view); Show-AgentTab $tab; Update-AgentTabs
-    try { [void]$view.Handle; [void]$view.EnsureCoreWebView2Async($null) } catch { Show-AgentFatalDialog $script:agentMainForm ('WebView2 初始化失败: ' + $_.Exception.Message) }
+    try { [void]$view.Handle; [void]$view.EnsureCoreWebView2Async($script:agentWebViewEnv) } catch { Show-AgentFatalDialog $script:agentMainForm ('WebView2 初始化失败: ' + $_.Exception.Message) }
 }
 
 try {
@@ -742,10 +739,10 @@ try {
     Add-Type -Path ([IO.Path]::Combine($webViewDir, 'Microsoft.Web.WebView2.WinForms.dll'))
     $env:PATH = [IO.Path]::Combine($webViewDir, 'x64') + ';' + $env:PATH
 
-    $mainForm = [Windows.Forms.Form]::new(); $mainForm.Text = 'MyLLMAgent'; $mainForm.Size = [Drawing.Size]::new(1180, 860); $mainForm.MinimumSize = [Drawing.Size]::new(900, 620)
+    $mainForm = [Windows.Forms.Form]::new(); $mainForm.Text = 'MyLLMAgent'; $mainForm.Size = [Drawing.Size]::new(1200, 1600); $mainForm.MinimumSize = [Drawing.Size]::new(900, 1200)
     $mainForm.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen; $mainForm.BackColor = [Drawing.Color]::FromArgb(250, 250, 250)
     $script:agentMainForm = $mainForm; $script:agentBaseUrl = [string]$server.BaseUrl; $script:agentTabs = [Collections.Generic.List[object]]::new(); $script:agentActiveTab = $null; $script:agentTabCounter = 0
-    $script:agentWebViewUserData = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'MyLLMAgent', 'WebView2'); [void][IO.Directory]::CreateDirectory($script:agentWebViewUserData)
+    $script:agentWebViewUserData = [IO.Path]::Combine([Environment]::GetFolderPath('LocalApplicationData'), 'MyLLMAgent', 'WebView2'); [void][IO.Directory]::CreateDirectory($script:agentWebViewUserData); $script:agentWebViewEnv = $null
     $script:agentTabFont = [Drawing.Font]::new('Microsoft YaHei UI', 9); $script:agentTabFontBold = [Drawing.Font]::new('Microsoft YaHei UI', 9, [Drawing.FontStyle]::Bold); $script:agentAddFont = [Drawing.Font]::new('Microsoft YaHei UI', 12)
 
     $script:agentTabStrip = [Windows.Forms.FlowLayoutPanel]::new(); $script:agentTabStrip.Dock = [Windows.Forms.DockStyle]::Fill; $script:agentTabStrip.Margin = [Windows.Forms.Padding]::new(0); $script:agentTabStrip.WrapContents = $false
@@ -758,7 +755,11 @@ try {
     $script:agentContentPanel = [Windows.Forms.Panel]::new(); $script:agentContentPanel.Dock = [Windows.Forms.DockStyle]::Fill; $script:agentContentPanel.Margin = [Windows.Forms.Padding]::new(0)
     $layout = [Windows.Forms.TableLayoutPanel]::new(); $layout.Dock = [Windows.Forms.DockStyle]::Fill; $layout.ColumnCount = 1; $layout.RowCount = 2
     [void]$layout.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent, 100)); [void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new([Windows.Forms.SizeType]::Absolute, 40)); [void]$layout.RowStyles.Add([Windows.Forms.RowStyle]::new([Windows.Forms.SizeType]::Percent, 100))
-    $layout.Controls.Add($script:agentTabStrip, 0, 0); $layout.Controls.Add($script:agentContentPanel, 0, 1); $mainForm.Controls.Add($layout); $mainForm.Add_Shown({ param($sender, $e) Add-AgentTab })
+    $layout.Controls.Add($script:agentTabStrip, 0, 0); $layout.Controls.Add($script:agentContentPanel, 0, 1); $mainForm.Controls.Add($layout)
+    $mainForm.Add_Shown({ param($sender, $e)
+        try { $script:agentWebViewEnv = [Microsoft.Web.WebView2.Core.CoreWebView2Environment]::CreateAsync($null, $script:agentWebViewUserData).GetAwaiter().GetResult(); Add-AgentTab }
+        catch { Show-AgentFatalDialog $script:agentMainForm ('WebView2 初始化失败: ' + $_.Exception.Message) }
+    })
 } catch { Stop-MyLLMAgent $_ }
 
 try { [Windows.Forms.Application]::Run($mainForm) } catch { Stop-MyLLMAgent $_ }

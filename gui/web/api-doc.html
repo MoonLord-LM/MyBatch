@@ -192,7 +192,7 @@
         <tr><th>事件</th><th>说明</th></tr>
         <tr><td>增量 chunk</td><td><code>choices[0].delta</code> 中的 <code>reasoning_content</code>（推理过程）与 <code>content</code>（正文）。</td></tr>
         <tr><td><code>agent_tool</code></td><td>工具开始 / 结束事件：<code>index</code>、<code>round</code>、<code>name</code>、<code>arguments</code>，结束时带 <code>result</code>。</td></tr>
-        <tr><td><code>agent_ask_user</code></td><td>向用户提问：<code>id</code>、<code>question</code>、<code>options</code>、<code>timeout_seconds</code>、<code>expires_at</code>。</td></tr>
+        <tr><td><code>agent_ask_user</code></td><td>向用户提问：<code>id</code>、<code>question</code>、<code>options</code>、<code>wait_seconds</code>、<code>expires_at</code>。</td></tr>
         <tr><td>结束帧 / 异常</td><td>结束帧带 <code>finish_reason</code>、<code>agent_trace</code> 与 <code>agent_messages</code>（上游返回 usage 时追加 usage 帧）；已开始输出后出错改发 <code>agent_error</code>（<code>status</code>、<code>body</code>）。</td></tr>
       </table></div>
       <p><code>agent_messages</code> 为本轮工具循环产生的 assistant / tool 消息，调用方将其追加到对话历史即可在下一轮保留完整的工具调用上下文。</p>

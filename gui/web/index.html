@@ -296,7 +296,7 @@
           <button class="plain-button" id="reloadModels" type="button">刷新模型</button>
           <button class="plain-button" id="copyChat" type="button">复制对话</button>
           <button class="plain-button" id="clearChat" type="button">清空对话</button>
-          <a class="plain-button docs-link" href="api/index.html">API 文档</a>
+          <a class="plain-button docs-link" href="api/index.html" target="_blank" rel="noopener">API 文档</a>
         </div>
       </div>
 
@@ -415,10 +415,12 @@
     let followBottom = true;
     let stopRequested = false;
     let lastAbortReply = INTERRUPTED_REPLY;
+    let activeAttemptModelId = null;
+    let modelSwitchTarget = null;
 
     function updateControls() {
       sendEl.disabled = loadingModels || models.length === 0 || !inputEl.value.trim();
-      modelEl.disabled = loadingModels || sending || models.length === 0;
+      modelEl.disabled = loadingModels || models.length === 0;
       reloadEl.disabled = loadingModels || sending;
       stopEl.hidden = !sending;
 
@@ -683,7 +685,7 @@
         name.textContent = step.name ? step.name : '未知工具';
         const status = document.createElement('span');
         status.className = 'tool-status ' + (running ? 'running' : (result.ok ? 'ok' : 'fail'));
-        status.textContent = running ? '执行中…' : (result.ok ? '成功' : '失败');
+        status.textContent = running ? '执行中…' : (result.ok ? '成功' : '报错');
         head.appendChild(name);
         head.appendChild(status);
         item.appendChild(head);
@@ -743,11 +745,11 @@
       let submitting = false;
       let expired = false;
       let closed = false;
-      const timeoutMs = (typeof payload.timeout_seconds === 'number' && payload.timeout_seconds > 0 ? Math.floor(payload.timeout_seconds) : 0) * 1000;
+      const waitMs = (typeof payload.wait_seconds === 'number' && payload.wait_seconds > 0 ? Math.floor(payload.wait_seconds) : 0) * 1000;
       const serverExpiresMs = typeof payload.expires_at === 'number' && payload.expires_at > 0 ? payload.expires_at * 1000 : 0;
       let expiresAt = serverExpiresMs;
-      if (timeoutMs > 0) {
-        const localExpires = Date.now() + timeoutMs;
+      if (waitMs > 0) {
+        const localExpires = Date.now() + waitMs;
         expiresAt = expiresAt > 0 ? Math.min(expiresAt, localExpires) : localExpires;
       }
       let countdownTimer = null;
@@ -1295,7 +1297,7 @@
       const selectedIndex = Math.max(0, models.findIndex(function (model) {
         return model.id === modelEl.value;
       }));
-      const ordered = [];
+      let ordered = [];
       for (let offset = 0; offset < models.length; offset++) {
         ordered.push(models[(selectedIndex + offset) % models.length]);
       }
@@ -1304,6 +1306,7 @@
         const model = ordered[index];
         const next = ordered[index + 1] || null;
         const assistantItem = replyView.item;
+        activeAttemptModelId = model.id;
         modelEl.value = model.id;
         syncModel();
         replyView.modelLabel = modelLabel(model);
@@ -1313,51 +1316,69 @@
         let failure = null;
         let failureReason = '';
         try {
-          response = await fetch(completionsUrl.href, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
-            body: JSON.stringify({
-              model: model.id,
-              messages: requestMessages,
-              stream: true,
-              stream_options: { include_usage: true }
-            }),
-            signal: signal
-          });
-        } catch (error) {
-          if (error && error.name === 'AbortError') throw error;
-          failure = error;
-          failureReason = '请求失败';
-        }
+          try {
+            response = await fetch(completionsUrl.href, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+              body: JSON.stringify({
+                model: model.id,
+                messages: requestMessages,
+                stream: true,
+                stream_options: { include_usage: true }
+              }),
+              signal: signal
+            });
+          } catch (error) {
+            if (error && error.name === 'AbortError') throw error;
+            failure = error;
+            failureReason = '请求失败';
+          }
 
-        if (!failure) {
-          if (!response.ok) {
-            const info = await responseError(response);
-            failure = new Error('<模型返回错误码: ' + response.status + '>');
-            failure.status = response.status;
-            failure.responseBody = info.body;
-            failureReason = '返回 ' + response.status;
-          } else {
-            try {
-              const result = await readCompletion(response, replyView);
-              return { model: model, answer: result.text, finishReason: result.finishReason, trace: result.trace || [], agentMessages: result.agentMessages || [] };
-            } catch (error) {
-              if (error && error.name === 'AbortError') throw error;
-              failure = error;
-              failureReason = error && error.status ? '返回 ' + error.status : '响应异常';
+          if (!failure) {
+            if (!response.ok) {
+              const info = await responseError(response);
+              failure = new Error('<模型返回错误码: ' + response.status + '>');
+              failure.status = response.status;
+              failure.responseBody = info.body;
+              failureReason = '返回 ' + response.status;
+            } else {
+              try {
+                const result = await readCompletion(response, replyView);
+                activeAttemptModelId = null;
+                return { model: model, answer: result.text, finishReason: result.finishReason, trace: result.trace || [], agentMessages: result.agentMessages || [] };
+              } catch (error) {
+                if (error && error.name === 'AbortError') throw error;
+                failure = error;
+                failureReason = error && error.status ? '返回 ' + error.status : '响应异常';
+              }
             }
           }
+        } catch (error) {
+          if (!error || error.name !== 'AbortError' || !modelSwitchTarget) throw error;
+          const targetId = modelSwitchTarget;
+          modelSwitchTarget = null;
+          finalizeReplyAttempt(replyView, assistantItem);
+          addNoticeBubble('用户切换模型：' + targetId, assistantItem);
+          const targetIndex = Math.max(0, models.findIndex(function (item) { return item.id === targetId; }));
+          ordered = [];
+          for (let offset = 0; offset < models.length; offset++) {
+            ordered.push(models[(targetIndex + offset) % models.length]);
+          }
+          index = -1;
+          continue;
         }
 
         finalizeReplyAttempt(replyView, assistantItem);
         if (!next) {
           if (failure && typeof failure === 'object') failure.modelLabel = modelLabel(model);
+          activeAttemptModelId = null;
           throw failure || new Error('<请求失败>');
         }
         addAttemptError(failure, model, assistantItem);
         addNoticeBubble(model.id + ' ' + failureReason + '，切换 ' + next.id, assistantItem);
         continue;
       }
+      activeAttemptModelId = null;
       throw new Error('没有可用模型');
     }
 
@@ -1460,6 +1481,8 @@
           currentText = next ? next.text : '';
         }
       } finally {
+        activeAttemptModelId = null;
+        modelSwitchTarget = null;
         if (currentSession === sessionId) {
           sending = false;
           updateControls();
@@ -1491,13 +1514,21 @@
       if (!sending) return;
       stopRequested = true;
       lastAbortReply = STOPPED_REPLY;
+      modelSwitchTarget = null;
       if (activeController) {
         activeController.abort();
       }
     });
 
     reloadEl.addEventListener('click', loadModels);
-    modelEl.addEventListener('change', syncModel);
+    modelEl.addEventListener('change', function () {
+      syncModel();
+      if (!sending) return;
+      const target = modelEl.value;
+      if (!target || target === activeAttemptModelId || !activeController) return;
+      modelSwitchTarget = target;
+      activeController.abort();
+    });
 
     async function copyConversation() {
       const text = JSON.stringify(conversationRecords, null, 2);
@@ -1515,6 +1546,8 @@
 
     clearEl.addEventListener('click', function () {
       sessionId++;
+      activeAttemptModelId = null;
+      modelSwitchTarget = null;
       if (activeController) {
         activeController.abort();
         activeController = null;
