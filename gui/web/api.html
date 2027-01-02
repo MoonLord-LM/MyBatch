@@ -100,7 +100,7 @@
 <h1>MyLLMAgent</h1>
 <h2>MyLLMAgent 本地 API 服务</h2>
 <p>基于本地模型配置，加入系统提示词和工具调用支持，实现简单的 LLM Agent 服务<br>
-可用工具：读取文件 <code>read_file</code>、写入文件 <code>write_file</code>、执行命令 <code>run_command</code>、询问用户 <code>ask_user</code><br>
+可用工具：读取文件 <code>read_file</code>、写入文件 <code>write_file</code>、执行命令 <code>run_command</code>、询问用户 <code>ask_user</code>、搜索文本 <code>search_text</code>、替换文本 <code>replace_text</code><br>
 查看源代码：<a href="https://github.com/MoonLord-LM/MyBatch/blob/master/gui/MyLLMAgent%20智能助手.ps1" target="_blank" rel="noopener">MyLLMAgent 智能助手.ps1</a></p>
 <h3>1. API 清单</h3>
 <table>
@@ -124,8 +124,16 @@
 <td>查看模型信息</td>
 </tr>
 <tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/local-cli-tools</td>
+<td>查看探测到的本地命令行工具（名称、路径、版本），探测结果缓存 10 分钟</td>
+</tr>
+<tr>
 <td>http://127.0.0.1:&lt;端口&gt;/api/v1/chat/completions</td>
 <td>POST 调用模型</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/files/upload</td>
+<td>POST 上传文件（multipart/form-data，字段名 file），返回 name / path / size_bytes / download_url</td>
 </tr>
 <tr>
 <td>http://127.0.0.1:&lt;端口&gt;/api/v1/log/view</td>
@@ -139,8 +147,36 @@
 <td>http://127.0.0.1:&lt;端口&gt;/api/v1/ask_user/answer</td>
 <td>POST 提交回复</td>
 </tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/settings/get</td>
+<td>获取会话设置</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/settings/set</td>
+<td>POST 修改会话设置</td>
+</tr>
+<tr>
+<td>http://127.0.0.1:&lt;端口&gt;/api/v1/files/&lt;token&gt;/&lt;文件名&gt;</td>
+<td>下载溢写的输出文件（run_command 的 stdout.log / stderr.log，search_text / replace_text 的 search_results.json / replace_results.json），响应为 application/octet-stream 附件下载（Content-Disposition: attachment）</td>
+</tr>
 </tbody>
 </table>
+<h3>1.1 文件上传与下载</h3>
+<h4>上传文件</h4>
+<p><strong>POST</strong> <code>/api/v1/files/upload</code></p>
+<ul>
+<li>请求类型：<code>multipart/form-data</code></li>
+<li>表单字段：<code>file</code>（文件）</li>
+<li>成功响应：<code>{ name, path, size_bytes, download_url }</code></li>
+<li>文件保存到临时目录 <code>my-llm-agent-downloads/&lt;token&gt;/</code>，<code>download_url</code> 格式为 <code>{base_url}/api/v1/files/&lt;token&gt;/&lt;URL 编码的文件名&gt;</code></li>
+<li>上传的文件会附加到用户消息中，模型可通过 <code>read_file</code> 读取文本文件</li>
+</ul>
+<h4>下载文件</h4>
+<p><strong>GET</strong> <code>/api/v1/files/&lt;token&gt;/&lt;文件名&gt;</code></p>
+<ul>
+<li>响应类型：<code>application/octet-stream</code>，<code>Content-Disposition: attachment</code></li>
+<li>用于下载模型生成的文件（run_command 溢写的 stdout.log / stderr.log，search_text / replace_text 的 search_results.json / replace_results.json，以及用户上传的文件）</li>
+</ul>
 <h3>2. 工具清单</h3>
 <h4>2.1 工具调用参数：</h4>
 <table>
@@ -179,8 +215,15 @@
 <td><code>run_command</code></td>
 <td><code>path</code></td>
 <td>文本</td>
-<td>是</td>
-<td>可执行文件或脚本路径（绝对路径、相对工作目录，或 PATH 中的命令名）</td>
+<td>否</td>
+<td>可执行文件或脚本路径（绝对路径、相对工作目录，或 PATH 中的命令名，仅支持 .exe / .bat / .cmd / .ps1 / .py），与 command 二选一</td>
+</tr>
+<tr>
+<td></td>
+<td><code>command</code></td>
+<td>文本</td>
+<td>否</td>
+<td>要执行的 shell 命令字符串（cmd 语法，在工作目录内执行），与 path 二选一</td>
 </tr>
 <tr>
 <td></td>
@@ -210,6 +253,90 @@
 <td>否</td>
 <td>提供的选项列表（文本数组，用户可以手动输入或不选）</td>
 </tr>
+<tr>
+<td><code>search_text</code></td>
+<td><code>directory</code></td>
+<td>文本</td>
+<td>是</td>
+<td>搜索目录（相对工作目录，或绝对路径）</td>
+</tr>
+<tr>
+<td></td>
+<td><code>include</code></td>
+<td>数组</td>
+<td>否</td>
+<td>包含的文件后缀数组，支持 * 通配符，默认 *（所有文件），如 ["*.ps1", "*.bat"]</td>
+</tr>
+<tr>
+<td></td>
+<td><code>exclude</code></td>
+<td>数组</td>
+<td>否</td>
+<td>排除的文件后缀数组，支持 * 通配符，如 ["*.min.js"]</td>
+</tr>
+<tr>
+<td></td>
+<td><code>source</code></td>
+<td>文本</td>
+<td>是</td>
+<td>搜索的文本内容</td>
+</tr>
+<tr>
+<td></td>
+<td><code>pattern</code></td>
+<td>枚举</td>
+<td>否</td>
+<td>搜索模式：text（普通文本）或 regex（正则表达式），默认 text</td>
+</tr>
+<tr>
+<td></td>
+<td><code>context_lines</code></td>
+<td>整数</td>
+<td>否</td>
+<td>每处匹配前后各显示的上下文行数，默认 2</td>
+</tr>
+<tr>
+<td><code>replace_text</code></td>
+<td><code>directory</code></td>
+<td>文本</td>
+<td>是</td>
+<td>替换目录（相对工作目录，或绝对路径）</td>
+</tr>
+<tr>
+<td></td>
+<td><code>include</code></td>
+<td>数组</td>
+<td>否</td>
+<td>包含的文件后缀数组，支持 * 通配符，默认 *（所有文件）</td>
+</tr>
+<tr>
+<td></td>
+<td><code>exclude</code></td>
+<td>数组</td>
+<td>否</td>
+<td>排除的文件后缀数组，支持 * 通配符</td>
+</tr>
+<tr>
+<td></td>
+<td><code>source</code></td>
+<td>文本</td>
+<td>是</td>
+<td>要替换的文本内容</td>
+</tr>
+<tr>
+<td></td>
+<td><code>pattern</code></td>
+<td>枚举</td>
+<td>否</td>
+<td>替换模式：text（普通文本）或 regex（正则表达式），默认 text</td>
+</tr>
+<tr>
+<td></td>
+<td><code>replace</code></td>
+<td>文本</td>
+<td>是</td>
+<td>替换后的文本</td>
+</tr>
 </tbody>
 </table>
 <h4>2.2 工具返回字段：</h4>
@@ -231,21 +358,39 @@
 </ul>
 <p><strong>run_command</strong>：</p>
 <ul>
-<li>成功：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout, stderr }</li>
-<li>成功：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout_file, stdout_size_bytes, stderr_file, stderr_size_bytes }</li>
+<li>成功（命令模式）：{ command, path（同 command）, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout, stderr }</li>
+<li>成功（文件模式）：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout, stderr }</li>
+<li>成功（溢出）：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout_file, stdout_size_bytes, stdout_url, stderr_file, stderr_size_bytes, stderr_url }（命令模式额外返回 command、path 字段，值均为命令文本）</li>
 <li>失败：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout, stderr }</li>
-<li>失败：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout_file, stdout_size_bytes, stderr_file, stderr_size_bytes }</li>
-<li>超时：{ path, arguments, exit_code=-1, timed_out=true, working_directory, run_time_ms, stdout, stderr, error_message }（输出超出上限时 stdout、stderr 替换为 stdout_file, stdout_size_bytes, stderr_file, stderr_size_bytes）</li>
+<li>失败：{ path, arguments, exit_code, timed_out, working_directory, run_time_ms, stdout_file, stdout_size_bytes, stdout_url, stderr_file, stderr_size_bytes, stderr_url }</li>
+<li>超时：{ path, arguments, exit_code=-1, timed_out=true, working_directory, run_time_ms, stdout, stderr, error_message }（输出超出上限时 stdout、stderr 替换为 stdout_file, stdout_size_bytes, stdout_url, stderr_file, stderr_size_bytes, stderr_url）</li>
 </ul>
 <p><strong>ask_user</strong>：</p>
 <ul>
 <li>成功：{ answer }</li>
 <li>失败：{ }</li>
 </ul>
+<p><strong>search_text</strong>：</p>
+<ul>
+<li>成功：{ directory, scanned_files, total_matches, results }</li>
+<li>成功（溢出）：{ directory, scanned_files, total_matches, results_file, results_url, results_size_bytes }</li>
+<li>results 数组元素：{ path, match_count, total_lines, matches }</li>
+<li>matches 数组元素：{ line_number, context }</li>
+<li>context 数组元素：{ line_number, text }</li>
+</ul>
+<p><strong>replace_text</strong>：</p>
+<ul>
+<li>成功：{ directory, scanned_files, total_replacements, results }</li>
+<li>成功（溢出）：{ directory, scanned_files, total_replacements, results_file, results_url, results_size_bytes }</li>
+<li>results 数组元素：{ path, replacements, total_lines, changed_lines, ok, size_bytes, modified_time, backup_path }</li>
+<li>changed_lines 数组元素：{ line_number, before, after }</li>
+</ul>
 <h3>3. 提示词清单</h3>
 <h4>3.1 系统提示词</h4>
 <pre><code>你是一个 LLM Agent 智能助手，可以调用 LLM 工具完成任务。
-可用工具：read_file（读取文件）、write_file（写入文件）、run_command（执行本地程序或脚本）、ask_user（询问用户）。
+可用工具：read_file（读取文件）、write_file（写入文件）、run_command（执行命令或程序）、ask_user（询问用户）、search_text（搜索文本）、replace_text（替换文本）。
+
+run_command 支持两种调用方式：command（直接执行 shell 命令字符串）或 path（执行指定的程序/脚本文件），二选一。
 
 需要用户确认同意或补充信息时，使用 ask_user 提问，不要替用户做重要的选择。
 对于关键的外部信息，或者命令执行的效果，使用工具进行确认，不做凭空猜测。
@@ -261,6 +406,17 @@
 操作系统：`{system}`
 工作目录：`{workspace}`
 临时文件夹：`{temp}`
+本地命令行工具：`{local_cli_tools}`
+
+run_command 输出过大时会溢写为临时文件，结果中的 stdout_url / stderr_url 是可供用户下载的链接，需要时直接提供给用户。
+search_text / replace_text 结果过大时同样会溢写为临时文件，结果中的 results_url 是可供用户下载的链接，需要时直接提供给用户。
+
+可下载文件的保存位置：`{temp}my-llm-agent-downloads\<token>`
+可下载文件的链接格式：`{base_url}/api/v1/files/<token>/<URL 编码的文件名>`
+用户无法直接访问本机的文件
+因此，需要向用户提供文件时，先生成随机的 <token>（32 位十六进制字符串），作为临时文件夹名，把要提供的文件写入到该文件夹，然后按指定的格式拼接，得到下载链接，提供给用户
+用户上传的文件也保存在上述保存位置，用户消息中会给出服务器路径和下载链接，文本文件可以用 read_file 读取
+其它不需要下载的普通的临时文件，放到 my-llm-agent-downloads 文件夹以外的位置
 
 需要注意，后续的所有操作，都必须严格按照以下规范执行，除非得到用户的额外确认和明确同意：
 1. 只允许在当前工程所在文件夹和系统临时文件夹内新增、修改、删除文件，禁止直接访问其它文件夹的文件
@@ -298,9 +454,15 @@
 </tr>
 <tr>
 <td><code>run_command</code></td>
-<td>执行本地程序或脚本文件（仅支持 .exe / .bat / .cmd / .py），返回退出码、stdout、stderr、耗时和是否超时。</td>
+<td>执行本地程序、脚本文件或 shell 命令，返回退出码、stdout、stderr、耗时和是否超时。</td>
 <td><code>path</code></td>
-<td>可执行文件或脚本路径（绝对路径、相对工作目录，或 PATH 中的命令名）</td>
+<td>可执行文件或脚本路径（绝对路径、相对工作目录，或 PATH 中的命令名，仅支持 .exe / .bat / .cmd / .ps1 / .py），与 command 二选一</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>command</code></td>
+<td>要执行的 shell 命令字符串（cmd 语法，在工作目录内执行），与 path 二选一</td>
 </tr>
 <tr>
 <td></td>
@@ -325,6 +487,78 @@
 <td></td>
 <td><code>options</code></td>
 <td>提供的选项列表（文本数组，用户可以手动输入或不选）</td>
+</tr>
+<tr>
+<td><code>search_text</code></td>
+<td>在指定目录的文本文件中搜索文本或正则表达式，返回每个匹配的文件、行号和上下文。</td>
+<td><code>directory</code></td>
+<td>搜索目录（相对工作目录，或绝对路径）</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>include</code></td>
+<td>包含的文件后缀数组，支持 * 通配符，默认 *（所有文件），如 ["*.ps1", "*.bat"]</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>exclude</code></td>
+<td>排除的文件后缀数组，支持 * 通配符，如 ["*.min.js"]</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>source</code></td>
+<td>搜索的文本内容</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>pattern</code></td>
+<td>搜索模式：text（普通文本）或 regex（正则表达式），默认 text</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>context_lines</code></td>
+<td>每处匹配前后各显示的上下文行数，默认 2</td>
+</tr>
+<tr>
+<td><code>replace_text</code></td>
+<td>在指定目录的文本文件中批量替换文本或正则表达式，写入前自动备份原文件。</td>
+<td><code>directory</code></td>
+<td>替换目录（相对工作目录，或绝对路径）</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>include</code></td>
+<td>包含的文件后缀数组，支持 * 通配符，默认 *（所有文件）</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>exclude</code></td>
+<td>排除的文件后缀数组，支持 * 通配符</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>source</code></td>
+<td>要替换的文本内容</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>pattern</code></td>
+<td>替换模式：text（普通文本）或 regex（正则表达式），默认 text</td>
+</tr>
+<tr>
+<td></td>
+<td></td>
+<td><code>replace</code></td>
+<td>替换后的文本</td>
 </tr>
 </tbody>
 </table>
@@ -352,11 +586,13 @@
 </ul>
 <p><strong>run_command</strong>：</p>
 <ul>
+<li>缺少必填参数: path 或 command</li>
 <li>文件不存在: {path}</li>
-<li>不支持的文件类型: {ext}（仅支持 .exe / .bat / .cmd / .py）</li>
+<li>不支持的文件类型: {ext}（仅支持 .exe / .bat / .cmd / .ps1 / .py）</li>
 <li>timeout 必须是 1-3600 的整数，当前值: {timeout}</li>
 <li>启动进程失败: {message}</li>
 <li>执行超时: {timeout} 秒，进程已终止</li>
+<li>命令退出码非 0: {exit_code}</li>
 </ul>
 <p><strong>ask_user</strong>：</p>
 <ul>
@@ -365,6 +601,20 @@
 <li>提问保存失败</li>
 <li>用户已取消回答</li>
 <li>等待用户回答超时</li>
+</ul>
+<p><strong>search_text</strong>：</p>
+<ul>
+<li>目录不存在</li>
+<li>正则表达式无效: {source}</li>
+<li>无法读取文件</li>
+<li>二进制文件，跳过</li>
+</ul>
+<p><strong>replace_text</strong>：</p>
+<ul>
+<li>目录不存在</li>
+<li>正则表达式无效: {source}</li>
+<li>备份失败，未写入文件</li>
+<li>文件写入失败</li>
 </ul>
 </article>
 </div>

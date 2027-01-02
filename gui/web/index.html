@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="vendor/highlight.min.css">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { color: #1f2328; line-height: 1.6; background: #fafafa; font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; }
+    body { color: #1f2328; line-height: 1.5; background: #fafafa; font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif; }
     main.wrap { max-width: none; margin: 0; padding: 8px; }
     button, textarea, select { font: inherit; }
     button { cursor: pointer; }
@@ -236,6 +236,7 @@
     .copy-code-btn:focus-visible,
     .copy-code-btn.copied,
     .copy-code-btn.failed { opacity: 1; pointer-events: auto; }
+    @media (hover: none) { .copy-code-btn { opacity: 1; pointer-events: auto; } }
     .copy-code-btn:hover { color: #0969da; border-color: #0969da; }
     .copy-code-btn.copied { color: #1a7f37; border-color: #1a7f37; }
     .copy-code-btn.failed { color: #b3261e; border-color: #b3261e; }
@@ -254,6 +255,21 @@
     .composer textarea:focus { border: 0; box-shadow: none; }
     .composer textarea::placeholder { color: #9aa1aa; }
     .composer-hint { display: block; margin: 0 0 4px; color: #8c959f; font-size: 12px; line-height: 20px; text-align: center; }
+    .composer.dragover { border-color: #9b8be8; box-shadow: 0 0 0 3px rgba(155, 139, 232, .14); }
+    .attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 0; }
+    .attachments:empty { display: none; }
+    .attachment-item {
+      display: flex; align-items: center; gap: 4px; max-width: 100%;
+      padding: 3px 4px 3px 10px; color: #59636e; font-size: 12px; line-height: 18px;
+      background: #f3f4f6; border: 1px solid #e1e5ea; border-radius: 8px;
+    }
+    .attachment-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .attachment-remove {
+      display: flex; align-items: center; justify-content: center;
+      width: 18px; height: 18px; padding: 0; color: #7a828d; font-size: 14px; line-height: 1;
+      background: transparent; border: 0; border-radius: 50%;
+    }
+    .attachment-remove:hover { color: #b3261e; background: #ffebe9; }
     .send-button {
       position: absolute; right: 20px; bottom: 12px; display: flex;
       align-items: center; justify-content: center; width: 38px; height: 38px;
@@ -280,8 +296,101 @@
       overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
     }
 
+    .settings-overlay {
+      position: fixed; inset: 0; z-index: 3000; display: flex; align-items: flex-start; justify-content: center;
+      padding: calc(var(--nav-h, 54px) + 48px) 24px 16px; background: rgba(31, 35, 40, .38);
+    }
+    .settings-overlay[hidden] { display: none; }
+    .settings-dialog {
+      width: 100%; max-width: 1500px; height: calc(100vh - var(--nav-h, 54px) - 70px); overflow: hidden; padding: 22px 24px 20px;
+      background: #fff; border: 1px solid #e6e9ef; border-radius: 18px;
+      box-shadow: 0 18px 48px rgba(31, 35, 40, .18);
+      display: flex; flex-direction: column;
+    }
+    .settings-title { margin: 0 0 14px; color: #1f2328; font-size: 20px; line-height: 1.5; }
+    .settings-tabs { display: flex; gap: 4px; margin-bottom: 16px; border-bottom: 1px solid #e1e5ea; flex: 0 0 auto; }
+    .settings-tab {
+      padding: 7px 12px; color: #59636e; font-size: 12px; background: transparent;
+      border: 0; border-bottom: 2px solid transparent; cursor: pointer;
+    }
+    .settings-tab:hover { color: #1f2328; }
+    .settings-tab-active { color: #1f2328; font-weight: 600; border-bottom-color: #6ba0ea; }
+    .settings-panel { margin-bottom: 18px; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    .settings-panel[hidden] { display: none; }
+    .settings-panel#panelPrompt { display: flex; flex-direction: column; }
+    .settings-panel#panelPrompt[hidden] { display: none; }
+    .settings-textarea {
+      display: block; width: 100%; padding: 8px 10px; color: #1f2328; font-size: 12px; line-height: 1.5;
+      background: #fff; border: 1px solid #e1e5ea; border-radius: 12px; outline: none; resize: vertical;
+      flex: 1 1 auto; min-height: 0;
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      font-variant-ligatures: none;
+    }
+    .settings-textarea:focus { border-color: #9b8be8; box-shadow: 0 0 0 3px rgba(155, 139, 232, .14); }
+    .settings-select {
+      display: block; width: 100%; padding: 9px 12px; color: #1f2328; font-size: 14px;
+      background: #fff; border: 1px solid #e1e5ea; border-radius: 12px; outline: none;
+    }
+    .settings-select:focus { border-color: #9b8be8; box-shadow: 0 0 0 3px rgba(155, 139, 232, .14); }
+    .settings-check-grid { display: flex; flex-direction: column; gap: 8px; }
+    .local-cli-tools { display: flex; flex-direction: column; gap: 8px; }
+    .local-cli-tools .settings-check-item { align-items: flex-start; }
+    .local-cli-tools .check-name { flex: 2 1 0; display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .local-cli-tools .check-name > span { overflow-wrap: anywhere; }
+    .local-cli-tools .check-path { flex: 2 1 0; min-width: 0; overflow-wrap: anywhere; }
+    .local-cli-tools .check-version { flex: 6 1 0; min-width: 0; overflow-wrap: anywhere; }
+    .local-cli-tools-status { color: #b3261e; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+    .settings-check-item { display: flex; align-items: center; gap: 8px; color: #1f2328; font-size: 14px; cursor: pointer; }
+    .settings-check-item input { width: 16px; height: 16px; cursor: pointer; }
+    .settings-check-item .check-name { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-variant-ligatures: none; }
+    .settings-check-item .check-desc { color: #8c959f; font-size: 12px; line-height: 1.5; }
+    #toolChecks .settings-check-item, .local-cli-tools .settings-check-item, #modelChecks .settings-check-item {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      font-variant-ligatures: none;
+    }
+    .settings-link-button {
+      padding: 4px 0; color: #0969da; font-size: 14px; background: transparent; border: 0; cursor: pointer;
+    }
+    .settings-link-button:hover { text-decoration: underline; }
+    .settings-row { display: flex; gap: 14px; margin-top: 10px; }
+    .settings-hint { margin: 8px 0 0; color: #8c959f; font-size: 12px; }
+    #switchModeHint { font-size: 14px; }
+    .settings-hint-error { color: #b3261e; }
+    .settings-vars { margin: 8px 0 0; color: #8c959f; font-size: 12px; line-height: 1.5; }
+    .settings-vars code { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-variant-ligatures: none; color: #59636e; }
+    .settings-error { min-height: 20px; margin: 4px 0 10px; color: #b3261e; font-size: 14px; flex: 0 0 auto; }
+    .settings-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 0 0 auto; margin-top: auto; }
+    .settings-actions .settings-hint { margin: 0; }
+    .settings-actions .settings-hint + .settings-hint { margin-left: auto; }
+    .settings-button {
+      padding: 9px 18px; color: #1f2328; font-size: 14px; background: #fff;
+      border: 1px solid #e1e5ea; border-radius: 12px; cursor: pointer;
+    }
+    .settings-button:hover:not(:disabled) { background: #f3f4f6; }
+    .settings-button-primary {
+      color: #fff; font-weight: 600; background: linear-gradient(135deg, #6ba0ea, #9b6fe0); border-color: transparent;
+    }
+    .settings-button-primary:hover:not(:disabled) { opacity: .92; }
+    .settings-button:disabled { opacity: .6; cursor: not-allowed; }
+
     main.wrap { height: 100vh; }
     main.wrap .chat-panel { height: calc(100vh - 16px); }
+
+    @media (max-width: 600px) {
+      .chat-toolbar { gap: 8px; padding: 2px 0 8px; }
+      .model-select { flex: 1; min-width: 120px; }
+      .toolbar-actions { margin-left: auto; }
+      .plain-button { margin-left: 0; padding: 5px 8px; }
+      .conversation { padding: 12px 2px; }
+      .welcome { padding: 20px 12px; }
+      .welcome strong { font-size: 22px; }
+      .message { margin-bottom: 20px; }
+      .composer { border-radius: 20px; }
+      .composer textarea { min-height: 124px; max-height: 50vh; padding: 8px 58px 38px 12px; border-radius: 20px; }
+      .send-button { right: 18px; bottom: 10px; width: 36px; height: 36px; min-width: 36px; }
+      .stop-button { right: 18px; bottom: 54px; width: 36px; height: 36px; min-width: 36px; }
+      .stop-button svg { width: 15px; height: 15px; }
+    }
   </style>
 </head>
 <body>
@@ -296,6 +405,8 @@
           <button class="plain-button" id="reloadModels" type="button">刷新模型</button>
           <button class="plain-button" id="copyChat" type="button">复制对话</button>
           <button class="plain-button" id="clearChat" type="button">清空对话</button>
+          <button class="plain-button" id="attachFiles" type="button">上传文件</button>
+          <button class="plain-button" id="openSettings" type="button">会话设置</button>
           <a class="plain-button docs-link" href="api/index.html" target="_blank" rel="noopener">API 文档</a>
         </div>
       </div>
@@ -305,6 +416,7 @@
       <div class="ask-queue" id="askQueue" role="region" aria-label="待回答的问题" aria-live="polite"></div>
       <div class="pending-queue" id="pendingQueue" role="list" aria-label="等待发送的消息" aria-live="polite"></div>
       <form class="composer" id="chatForm">
+        <div class="attachments" id="attachments"></div>
         <label class="sr-only" for="messageInput">输入消息</label>
         <div class="composer-row">
           <textarea id="messageInput" rows="2" placeholder="输入消息…" autocomplete="off"></textarea>
@@ -315,10 +427,85 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"></path></svg>
           </button>
         </div>
-        <p class="composer-hint">Enter 发送，Shift + Enter 换行</p>
+        <p class="composer-hint">Enter 发送，Shift + Enter 换行，拖入文件到输入框可上传</p>
+        <input type="file" id="fileInput" multiple hidden>
       </form>
     </section>
   </main>
+
+  <div class="settings-overlay" id="settingsOverlay" hidden>
+    <form class="settings-dialog" id="settingsForm" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <h2 class="settings-title" id="settingsTitle">会话设置</h2>
+
+      <div class="settings-tabs" role="tablist">
+        <button class="settings-tab settings-tab-active" id="tabPrompt" type="button" role="tab" aria-selected="true">LLM 系统提示词</button>
+        <button class="settings-tab" id="tabTools" type="button" role="tab" aria-selected="false">LLM 工具选项</button>
+        <button class="settings-tab" id="tabLocalCliTools" type="button" role="tab" aria-selected="false">本地命令行工具</button>
+        <button class="settings-tab" id="tabModels" type="button" role="tab" aria-selected="false">模型选择</button>
+        <button class="settings-tab" id="tabMode" type="button" role="tab" aria-selected="false">报错处理</button>
+      </div>
+
+      <div class="settings-panel" id="panelPrompt" role="tabpanel">
+        <textarea class="settings-textarea" id="systemPrompt" rows="22" placeholder="留空则不发送系统提示词"></textarea>
+        <p class="settings-vars">
+          可替换变量：<code>{date}</code> 当前日期、<code>{system}</code> 操作系统、<code>{workspace}</code> 工作目录、<code>{local_cli_tools}</code> 本地命令行工具
+        </p>
+        <div class="settings-row">
+          <button class="settings-link-button" id="resetSystemPrompt" type="button">恢复默认</button>
+          <button class="settings-link-button" id="clearSystemPrompt" type="button">清空</button>
+        </div>
+      </div>
+
+      <div class="settings-panel" id="panelTools" role="tabpanel" hidden>
+        <div class="settings-check-grid" id="toolChecks"></div>
+        <div class="settings-row">
+          <button class="settings-link-button" id="resetToolChecks" type="button">恢复默认</button>
+          <button class="settings-link-button" id="selectAllTools" type="button">全选</button>
+          <button class="settings-link-button" id="clearToolChecks" type="button">清空</button>
+        </div>
+      </div>
+
+      <div class="settings-panel" id="panelLocalCliTools" role="tabpanel" hidden>
+        <div class="settings-check-grid local-cli-tools" id="localCliToolChecks"></div>
+        <div class="settings-row">
+          <button class="settings-link-button" id="resetLocalCliToolChecks" type="button">恢复默认</button>
+          <button class="settings-link-button" id="selectAllLocalCliTools" type="button">全选</button>
+          <button class="settings-link-button" id="clearLocalCliTools" type="button">清空</button>
+        </div>
+      </div>
+
+      <div class="settings-panel" id="panelMode" role="tabpanel" hidden>
+        <select class="settings-select" id="switchMode">
+          <option value="switch">自动切换下一个模型</option>
+          <option value="retry_then_switch">重试一次，再切换下一个模型</option>
+          <option value="retry_then_end">重试一次，不切换</option>
+          <option value="fast_fail">直接终止，不切换</option>
+        </select>
+        <p class="settings-hint" id="switchModeHint"></p>
+        <div class="settings-row">
+          <button class="settings-link-button" id="resetSwitchMode" type="button">恢复默认</button>
+        </div>
+      </div>
+
+      <div class="settings-panel" id="panelModels" role="tabpanel" hidden>
+        <div class="settings-check-grid" id="modelChecks"></div>
+        <div class="settings-row">
+          <button class="settings-link-button" id="resetModelChecks" type="button">恢复默认</button>
+          <button class="settings-link-button" id="selectAllModels" type="button">全选</button>
+          <button class="settings-link-button" id="clearModelChecks" type="button">清空</button>
+        </div>
+      </div>
+
+      <p class="settings-error" id="settingsError" role="alert"></p>
+      <div class="settings-actions">
+        <p class="settings-hint settings-hint-error" id="modelCountHint" hidden>至少选择 1 个模型</p>
+        <p class="settings-hint settings-hint-error" id="localCliToolCountHint" hidden>至少选择 1 项命令行工具</p>
+        <button class="settings-button" id="resetSettings" type="button">全部恢复默认</button>
+        <button class="settings-button" id="settingsCancel" type="button">取消</button>
+        <button class="settings-button settings-button-primary" id="settingsSave" type="submit">保存</button>
+      </div>
+    </form>
+  </div>
 
   <script src="vendor/markdown-it.min.js"></script>
   <script src="vendor/purify.min.js"></script>
@@ -331,13 +518,52 @@
     const modelsUrl = new URL(apiBase.href + '/v1/models');
     const completionsUrl = new URL(apiBase.href + '/v1/chat/completions');
     const askAnswerUrl = new URL(apiBase.href + '/v1/ask_user/answer');
+    const settingsGetUrl = new URL(apiBase.href + '/v1/settings/get');
+    const settingsSetUrl = new URL(apiBase.href + '/v1/settings/set');
+    const uploadUrl = new URL(apiBase.href + '/v1/files/upload');
+    const TOOL_NAMES = ['read_file', 'write_file', 'run_command', 'ask_user', 'search_text', 'replace_text'];
+    const TOOL_LABELS = {
+      read_file: '读取文件',
+      write_file: '写入文件',
+      run_command: '执行程序/脚本',
+      ask_user: '询问用户',
+      search_text: '搜索文本',
+      replace_text: '替换文本'
+    };
+    const LOCAL_CLI_TOOL_NAMES = ['ffmpeg', 'git', 'python', 'node', '7z', 'mediainfo', 'es', 'curl', 'java', 'mvn', 'docker', 'dotnet', 'go', 'gh', 'rg', 'jq', 'kubectl', 'npm'];
+    const SWITCH_MODE_HINTS = {
+      switch: '当前模型报错后，切换到下一个模型继续；全部失败则结束。',
+      retry_then_switch: '报错后等 5 秒用当前模型重试一次；仍失败且还有下一个模型时切换，否则结束。',
+      retry_then_end: '报错后等 5 秒用当前模型重试一次；仍失败即结束，不再切换。',
+      fast_fail: '报错后立即结束，不重试也不切换。'
+    };
+    const requestedModel = new URLSearchParams(window.location.search).get('model') || '';
     const INTERRUPTED_REPLY = '<用户消息插队，请求处理中断>';
     const STOPPED_REPLY = '<用户手动结束，请求处理中断>';
     const $ = function (id) { return document.getElementById(id); };
-    const markdownEngine = window.markdownit({ html: true, linkify: true, breaks: true });
+    const markdownEngine = window.markdownit && window.DOMPurify
+      ? window.markdownit({ html: true, linkify: true, breaks: true })
+      : null;
+
+    function legacyCopy(text) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      document.body.appendChild(area);
+      area.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (error) {}
+      area.remove();
+      return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+    }
 
     function copyText(text) {
-      return navigator.clipboard.writeText(text);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text).catch(function () { return legacyCopy(text); });
+      }
+      return legacyCopy(text);
     }
 
     function attachCodeCopy(pre) {
@@ -374,7 +600,11 @@
     }
 
     function renderMarkdown(element, text) {
-      element.innerHTML = window.DOMPurify.sanitize(markdownEngine.render(text));
+      if (markdownEngine) {
+        element.innerHTML = window.DOMPurify.sanitize(markdownEngine.render(text));
+      } else {
+        element.textContent = text;
+      }
       element.classList.add('rendered');
       if (window.hljs) {
         element.querySelectorAll('pre code').forEach(function (block) {
@@ -398,6 +628,41 @@
     const inputEl = $('messageInput');
     const sendEl = $('sendButton');
     const stopEl = $('stopButton');
+    const attachFilesEl = $('attachFiles');
+    const fileInputEl = $('fileInput');
+    const attachmentsEl = $('attachments');
+    const settingsOverlayEl = $('settingsOverlay');
+    const settingsFormEl = $('settingsForm');
+    const openSettingsEl = $('openSettings');
+    const settingsCancelEl = $('settingsCancel');
+    const resetSettingsEl = $('resetSettings');
+    const settingsTabs = [
+      { tabEl: $('tabPrompt'), panelEl: $('panelPrompt') },
+      { tabEl: $('tabTools'), panelEl: $('panelTools') },
+      { tabEl: $('tabLocalCliTools'), panelEl: $('panelLocalCliTools') },
+      { tabEl: $('tabModels'), panelEl: $('panelModels') },
+      { tabEl: $('tabMode'), panelEl: $('panelMode') },
+    ];
+    const settingsSaveEl = $('settingsSave');
+    const settingsErrorEl = $('settingsError');
+    const systemPromptEl = $('systemPrompt');
+    const resetSystemPromptEl = $('resetSystemPrompt');
+    const clearSystemPromptEl = $('clearSystemPrompt');
+    const toolChecksEl = $('toolChecks');
+    const selectAllToolsEl = $('selectAllTools');
+    const clearToolChecksEl = $('clearToolChecks');
+    const modelChecksEl = $('modelChecks');
+    const switchModeEl = $('switchMode');
+    const switchModeHintEl = $('switchModeHint');
+    const resetToolChecksEl = $('resetToolChecks');
+    const localCliToolChecksEl = $('localCliToolChecks');
+    const resetLocalCliToolChecksEl = $('resetLocalCliToolChecks');
+    const selectAllLocalCliToolsEl = $('selectAllLocalCliTools');
+    const clearLocalCliToolsEl = $('clearLocalCliTools');
+    const resetSwitchModeEl = $('resetSwitchMode');
+    const resetModelChecksEl = $('resetModelChecks');
+    const modelCountHintEl = $('modelCountHint');
+    const localCliToolCountHintEl = $('localCliToolCountHint');
 
     copyEl.style.minWidth = copyEl.offsetWidth + 'px';
 
@@ -417,9 +682,17 @@
     let lastAbortReply = INTERRUPTED_REPLY;
     let activeAttemptModelId = null;
     let modelSwitchTarget = null;
+    let sessionSettings = null;
+    let defaultSystemPromptText = '';
+    let settingsSaving = false;
+    let settingsOpenedOnce = false;
+    let localCliToolsInfo = null;
+    let localCliToolsLoadSeq = 0;
+    let localCliToolsStatusEl = null;
+    let attachments = [];
 
     function updateControls() {
-      sendEl.disabled = loadingModels || models.length === 0 || !inputEl.value.trim();
+      sendEl.disabled = loadingModels || models.length === 0 || (!inputEl.value.trim() && attachments.length === 0);
       modelEl.disabled = loadingModels || models.length === 0;
       reloadEl.disabled = loadingModels || sending;
       stopEl.hidden = !sending;
@@ -453,6 +726,71 @@
       if (hours > 0) return hours + ' 小时 ' + minutes + ' 分 ' + seconds + ' 秒';
       if (minutes > 0) return minutes + ' 分 ' + seconds + ' 秒';
       return seconds + ' 秒';
+    }
+
+    function formatFileSize(bytes) {
+      const value = Number(bytes) || 0;
+      if (value < 1024) return value + ' B';
+      if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+      if (value < 1024 * 1024 * 1024) return (value / (1024 * 1024)).toFixed(1) + ' MB';
+      return (value / (1024 * 1024 * 1024)).toFixed(1) + ' GB';
+    }
+
+    async function uploadFile(file) {
+      const formData = new FormData();
+      formData.append('file', file);
+      const response = await fetch(uploadUrl.href, { method: 'POST', body: formData });
+      if (!response.ok) {
+        const info = await responseError(response);
+        throw new Error(info.detail || '上传失败');
+      }
+      return response.json();
+    }
+
+    async function addFiles(fileList) {
+      const files = Array.from(fileList || []);
+      if (!files.length) return;
+      for (const file of files) {
+        try {
+          attachments.push(await uploadFile(file));
+        } catch (error) {
+          addNoticeBubble('文件上传失败：' + ((error && error.message) || file.name), null);
+        }
+      }
+      renderAttachments();
+    }
+
+    function renderAttachments() {
+      attachmentsEl.textContent = '';
+      attachments.forEach(function (entry, index) {
+        const item = document.createElement('div');
+        item.className = 'attachment-item';
+        const name = document.createElement('span');
+        name.className = 'attachment-name';
+        name.textContent = entry.name + '（' + formatFileSize(entry.size_bytes) + '）';
+        name.title = entry.download_url;
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'attachment-remove';
+        remove.textContent = '×';
+        remove.title = '移除';
+        remove.setAttribute('aria-label', '移除附件');
+        remove.addEventListener('click', function () {
+          attachments.splice(index, 1);
+          renderAttachments();
+        });
+        item.appendChild(name);
+        item.appendChild(remove);
+        attachmentsEl.appendChild(item);
+      });
+      updateControls();
+    }
+
+    function attachmentInfoText() {
+      const lines = attachments.map(function (entry) {
+        return '- ' + entry.name + '（' + formatFileSize(entry.size_bytes) + '）\n  服务器路径：' + entry.path + '\n  下载链接：' + entry.download_url;
+      });
+      return '用户上传的文件：\n' + lines.join('\n');
     }
 
     function renderWelcome() {
@@ -1055,17 +1393,20 @@
         });
         if (!loaded.length) throw new Error('接口没有返回可用模型');
 
-        const requestedModel = new URLSearchParams(window.location.search).get('model') || '';
         const previous = modelEl.value;
         models = loaded;
-        modelEl.replaceChildren();
-        models.forEach(function (model) {
-          modelEl.add(new Option(modelLabel(model), model.id));
-        });
-        modelEl.value = models.some(function (model) { return model.id === previous; })
-          ? previous
-          : (models.some(function (model) { return model.id === requestedModel; }) ? requestedModel : models[0].id);
-        syncModel();
+        if (sessionSettings) {
+          applyEnabledModels(sessionSettings);
+        } else {
+          modelEl.replaceChildren();
+          models.forEach(function (model) {
+            modelEl.add(new Option(modelLabel(model), model.id));
+          });
+          modelEl.value = models.some(function (model) { return model.id === previous; })
+            ? previous
+            : (models.some(function (model) { return model.id === requestedModel; }) ? requestedModel : models[0].id);
+          syncModel();
+        }
         if (welcomeTitleEl) welcomeTitleEl.hidden = false;
         if (welcomeInfoEl) {
           welcomeInfoEl.textContent = '已加载 ' + models.length + ' 个模型，模型报错时会自动切换';
@@ -1173,6 +1514,32 @@
         return (reasoning != null && contentText(reasoning) !== '') || (update.content != null && contentText(update.content) !== '');
       }
 
+      if (!response.body || !response.body.getReader) {
+        const raw = await response.text();
+        try {
+          const payload = JSON.parse(raw);
+          if (payload && payload.error) throwResponseError(payload);
+          const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
+          const message = choice && (choice.message || choice.delta) ? (choice.message || choice.delta) : {};
+          const payloadTrace = payload && Array.isArray(payload.agent_trace) ? payload.agent_trace : [];
+          const payloadMessages = payload && Array.isArray(payload.agent_messages) ? payload.agent_messages : [];
+          if (payloadTrace.length) reconcileTrace(replyView, payloadTrace);
+          appendMessageDelta(message);
+          return {
+            text: collectAnswerText(replyView),
+            finishReason: choice && choice.finish_reason ? choice.finish_reason : '',
+            trace: payloadTrace,
+            agentMessages: payloadMessages
+          };
+        } catch (error) {
+          if (error instanceof SyntaxError) {
+            appendContent(replyView, raw.trim());
+            return { text: collectAnswerText(replyView), finishReason: '', trace: [], agentMessages: [] };
+          }
+          throw error;
+        }
+      }
+
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -1245,7 +1612,22 @@
       if (buffer) processLine(buffer);
       if (dataLines.length) handleEvent(dataLines.join('\n'));
 
-      if (!sawData) appendContent(replyView, rawBody.trim());
+      if (!sawData) {
+        try {
+          const payload = JSON.parse(rawBody);
+          if (payload && payload.error) throwResponseError(payload);
+          const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
+          const message = choice && (choice.message || choice.delta) ? (choice.message || choice.delta) : {};
+          if (payload && Array.isArray(payload.agent_trace)) trace = payload.agent_trace;
+          if (payload && Array.isArray(payload.agent_messages)) agentMessages = payload.agent_messages;
+          if (trace.length) reconcileTrace(replyView, trace);
+          appendMessageDelta(message);
+          if (choice && choice.finish_reason) finishReason = choice.finish_reason;
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+          appendContent(replyView, rawBody.trim());
+        }
+      }
       return { text: collectAnswerText(replyView), finishReason: finishReason, trace: trace, agentMessages: agentMessages };
     }
 
@@ -1293,18 +1675,28 @@
       replyView.placeholder = placeholder;
     }
 
+    function sleep(ms) {
+      return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
+    }
+
     async function requestWithFallback(requestMessages, replyView, signal) {
-      const selectedIndex = Math.max(0, models.findIndex(function (model) {
-        return model.id === modelEl.value;
-      }));
-      let ordered = [];
-      for (let offset = 0; offset < models.length; offset++) {
-        ordered.push(models[(selectedIndex + offset) % models.length]);
+      const switchMode = (sessionSettings && sessionSettings.switch_mode) || 'switch';
+      const shouldRetry = switchMode === 'retry_then_switch' || switchMode === 'retry_then_end';
+
+      function buildOrdered(startId) {
+        const selectedIndex = Math.max(0, models.findIndex(function (model) {
+          return model.id === startId;
+        }));
+        const ordered = [];
+        for (let offset = 0; offset < models.length; offset++) {
+          ordered.push(models[(selectedIndex + offset) % models.length]);
+        }
+        return ordered;
       }
 
-      for (let index = 0; index < ordered.length; index++) {
-        const model = ordered[index];
-        const next = ordered[index + 1] || null;
+      let ordered = buildOrdered(modelEl.value);
+
+      async function attemptModel(model) {
         const assistantItem = replyView.item;
         activeAttemptModelId = model.id;
         modelEl.value = model.id;
@@ -1345,7 +1737,7 @@
               try {
                 const result = await readCompletion(response, replyView);
                 activeAttemptModelId = null;
-                return { model: model, answer: result.text, finishReason: result.finishReason, trace: result.trace || [], agentMessages: result.agentMessages || [] };
+                return { ok: true, result: result };
               } catch (error) {
                 if (error && error.name === 'AbortError') throw error;
                 failure = error;
@@ -1359,23 +1751,63 @@
           modelSwitchTarget = null;
           finalizeReplyAttempt(replyView, assistantItem);
           addNoticeBubble('用户切换模型：' + targetId, assistantItem);
-          const targetIndex = Math.max(0, models.findIndex(function (item) { return item.id === targetId; }));
-          ordered = [];
-          for (let offset = 0; offset < models.length; offset++) {
-            ordered.push(models[(targetIndex + offset) % models.length]);
-          }
+          ordered = buildOrdered(targetId);
+          return { ok: false, aborted: true };
+        }
+        finalizeReplyAttempt(replyView, assistantItem);
+        return { ok: false, failure: failure, failureReason: failureReason, model: model, assistantItem: assistantItem };
+      }
+
+      for (let index = 0; index < ordered.length; index++) {
+        const model = ordered[index];
+        const next = ordered[index + 1] || null;
+        const attempt = await attemptModel(model);
+        if (attempt.aborted) {
           index = -1;
           continue;
         }
+        if (attempt.ok) {
+          return { model: model, answer: attempt.result.text, finishReason: attempt.result.finishReason, trace: attempt.result.trace || [], agentMessages: attempt.result.agentMessages || [] };
+        }
 
-        finalizeReplyAttempt(replyView, assistantItem);
+        const failure = attempt.failure;
+        const failureReason = attempt.failureReason;
+
+        if (switchMode === 'fast_fail') {
+          if (failure && typeof failure === 'object') failure.modelLabel = modelLabel(model);
+          activeAttemptModelId = null;
+          throw failure || new Error('<请求失败>');
+        }
+
+        if (shouldRetry) {
+          addNoticeBubble(model.id + ' ' + failureReason + '，5 秒后重试原模型', attempt.assistantItem);
+          await sleep(5000);
+          const retry = await attemptModel(model);
+          if (retry.aborted) {
+            index = -1;
+            continue;
+          }
+          if (retry.ok) {
+            return { model: model, answer: retry.result.text, finishReason: retry.result.finishReason, trace: retry.result.trace || [], agentMessages: retry.result.agentMessages || [] };
+          }
+          if (switchMode === 'retry_then_end' || !next) {
+            if (retry.failure && typeof retry.failure === 'object') retry.failure.modelLabel = modelLabel(model);
+            activeAttemptModelId = null;
+            addAttemptError(retry.failure, model, attempt.assistantItem);
+            throw retry.failure || new Error('<请求失败>');
+          }
+          addAttemptError(retry.failure, model, attempt.assistantItem);
+          addNoticeBubble(model.id + ' 重试失败，切换 ' + next.id, attempt.assistantItem);
+          continue;
+        }
+
         if (!next) {
           if (failure && typeof failure === 'object') failure.modelLabel = modelLabel(model);
           activeAttemptModelId = null;
           throw failure || new Error('<请求失败>');
         }
-        addAttemptError(failure, model, assistantItem);
-        addNoticeBubble(model.id + ' ' + failureReason + '，切换 ' + next.id, assistantItem);
+        addAttemptError(failure, model, attempt.assistantItem);
+        addNoticeBubble(model.id + ' ' + failureReason + '，切换 ' + next.id, attempt.assistantItem);
         continue;
       }
       activeAttemptModelId = null;
@@ -1383,14 +1815,17 @@
     }
 
     async function sendMessage(text) {
+      const messageText = attachments.length ? text + '\n\n' + attachmentInfoText() : text;
+      attachments = [];
+      renderAttachments();
       const messageSession = sessionId;
       if (viewEl.querySelector('.welcome')) {
         viewEl.textContent = '';
         welcomeInfoEl = null;
         welcomeTitleEl = null;
       }
-      messages.push({ role: 'user', content: text });
-      addMessage('user', text);
+      messages.push({ role: 'user', content: messageText });
+      addMessage('user', messageText);
       const assistant = addMessage('assistant', '正在思考中…');
       const replyView = {
         item: assistant.item,
@@ -1417,7 +1852,7 @@
           messages.push({ role: 'assistant', content: answer });
         }
         conversationRecords.push({
-          '用户输入': text,
+          '用户输入': messageText,
           '模型名称': modelLabel(result.model),
           '模型回复': answer
         });
@@ -1439,7 +1874,7 @@
           lastAbortReply = INTERRUPTED_REPLY;
           messages.push({ role: 'assistant', content: interruptedReply });
           conversationRecords.push({
-            '用户输入': text,
+            '用户输入': messageText,
             '模型名称': replyView.modelLabel,
             '模型回复': interruptedReply
           });
@@ -1495,7 +1930,7 @@
       event.preventDefault();
       if (loadingModels || !models.length) return;
       const text = inputEl.value.trim();
-      if (!text) return;
+      if (!text && !attachments.length) return;
 
       inputEl.value = '';
       inputEl.style.height = '';
@@ -1555,6 +1990,8 @@
       messages = [];
       conversationRecords = [];
       pendingMessages = [];
+      attachments = [];
+      attachmentsEl.textContent = '';
       askQueueEl.textContent = '';
       sending = false;
       renderPendingMessages();
@@ -1574,8 +2011,370 @@
     });
     formEl.addEventListener('submit', submitMessage);
 
+    attachFilesEl.addEventListener('click', function () { fileInputEl.click(); });
+    fileInputEl.addEventListener('change', function () { addFiles(fileInputEl.files); fileInputEl.value = ''; });
+    formEl.addEventListener('dragover', function (event) { event.preventDefault(); formEl.classList.add('dragover'); });
+    formEl.addEventListener('dragleave', function (event) { if (!formEl.contains(event.relatedTarget)) formEl.classList.remove('dragover'); });
+    formEl.addEventListener('drop', function (event) { event.preventDefault(); formEl.classList.remove('dragover'); addFiles(event.dataTransfer.files); });
+
+    function renderToolChecks(tools) {
+      toolChecksEl.textContent = '';
+      const enabled = Array.isArray(tools)
+        ? tools
+        : (sessionSettings && Array.isArray(sessionSettings.tools) ? sessionSettings.tools : []);
+      TOOL_NAMES.forEach(function (name) {
+        const label = document.createElement('label');
+        label.className = 'settings-check-item';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = name;
+        input.checked = enabled.indexOf(name) !== -1;
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'check-name';
+        nameSpan.textContent = name;
+        const descSpan = document.createElement('span');
+        descSpan.className = 'check-desc';
+        descSpan.textContent = TOOL_LABELS[name] || '';
+        label.appendChild(input);
+        label.appendChild(nameSpan);
+        label.appendChild(descSpan);
+        toolChecksEl.appendChild(label);
+      });
+    }
+
+    function renderLocalCliToolChecks(selected) {
+      localCliToolChecksEl.textContent = '';
+      let enabled = selected;
+      if (!Array.isArray(enabled) || enabled.length === 0) {
+        enabled = LOCAL_CLI_TOOL_NAMES;
+      }
+      LOCAL_CLI_TOOL_NAMES.forEach(function (name) {
+        const label = document.createElement('label');
+        label.className = 'settings-check-item';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = name;
+        input.checked = enabled.indexOf(name) !== -1;
+        const nameWrap = document.createElement('span');
+        nameWrap.className = 'check-name';
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = name;
+        const pathSpan = document.createElement('span');
+        pathSpan.className = 'check-path';
+        const versionSpan = document.createElement('span');
+        versionSpan.className = 'check-version';
+        nameWrap.appendChild(input);
+        nameWrap.appendChild(nameSpan);
+        label.appendChild(nameWrap);
+        label.appendChild(pathSpan);
+        label.appendChild(versionSpan);
+        localCliToolChecksEl.appendChild(label);
+      });
+      updateLocalCliToolCountHint();
+    }
+
+    function updateLocalCliToolCountHint() {
+      localCliToolCountHintEl.hidden = localCliToolChecksEl.querySelector('input:checked') !== null;
+    }
+
+    function applyLocalCliToolsInfo() {
+      const info = localCliToolsInfo;
+      if (info && typeof info._error === 'string' && info._error) {
+        if (!localCliToolsStatusEl || !localCliToolsStatusEl.parentNode) {
+          localCliToolsStatusEl = document.createElement('div');
+          localCliToolsStatusEl.className = 'local-cli-tools-status';
+          localCliToolChecksEl.appendChild(localCliToolsStatusEl);
+        }
+        localCliToolsStatusEl.textContent = info._error;
+        return;
+      }
+      if (localCliToolsStatusEl && localCliToolsStatusEl.parentNode) {
+        localCliToolsStatusEl.remove();
+      }
+      localCliToolChecksEl.querySelectorAll('label.settings-check-item').forEach(function (label) {
+        const name = label.querySelector('input').value;
+        const tool = info ? info[name] : null;
+        const path = label.querySelector('.check-path');
+        const version = label.querySelector('.check-version');
+        if (!tool || typeof tool !== 'object') {
+          path.textContent = '未检测到';
+          version.textContent = '';
+          return;
+        }
+        path.textContent = typeof tool.path === 'string' ? tool.path : '';
+        version.textContent = typeof tool.version === 'string' && tool.version !== '' ? tool.version : '';
+      });
+    }
+
+    async function loadLocalCliTools() {
+      updateLocalCliToolCountHint();
+      const seq = ++localCliToolsLoadSeq;
+      const selected = [];
+      localCliToolChecksEl.querySelectorAll('input:checked').forEach(function (input) {
+        selected.push(input.value);
+      });
+      const url = new URL(apiBase.href + '/v1/local-cli-tools');
+      if (selected.length > 0) {
+        url.searchParams.set('tools', selected.join(','));
+      }
+      try {
+        const response = await fetch(url, { cache: 'no-store' });
+        if (!response.ok || seq !== localCliToolsLoadSeq) return;
+        localCliToolsInfo = await response.json();
+        applyLocalCliToolsInfo();
+      } catch (error) {}
+    }
+
+    function updateModelCountHint() {
+      const checkedCount = modelChecksEl.querySelectorAll('input:checked').length;
+      modelCountHintEl.hidden = checkedCount > 0;
+    }
+
+    function renderModelChecks(selectedIds) {
+      modelChecksEl.textContent = '';
+      const selected = Array.isArray(selectedIds)
+        ? selectedIds
+        : (sessionSettings && Array.isArray(sessionSettings.models) ? sessionSettings.models : []);
+      const allEnabled = selected.length === 0;
+      models.forEach(function (model) {
+        const label = document.createElement('label');
+        label.className = 'settings-check-item';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.value = model.id;
+        input.checked = allEnabled || selected.indexOf(model.id) !== -1;
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'check-name';
+        nameSpan.textContent = modelLabel(model);
+        label.appendChild(input);
+        label.appendChild(nameSpan);
+        modelChecksEl.appendChild(label);
+      });
+      updateModelCountHint();
+    }
+
+    function collectSettingsFromForm() {
+      const tools = [];
+      toolChecksEl.querySelectorAll('input:checked').forEach(function (input) {
+        tools.push(input.value);
+      });
+      const localCliTools = [];
+      localCliToolChecksEl.querySelectorAll('input:checked').forEach(function (input) {
+        localCliTools.push(input.value);
+      });
+      const modelIds = [];
+      modelChecksEl.querySelectorAll('input:checked').forEach(function (input) {
+        modelIds.push(input.value);
+      });
+      return {
+        system_prompt: systemPromptEl.value,
+        tools: tools,
+        local_cli_tools: localCliTools,
+        switch_mode: switchModeEl.value,
+        models: modelIds
+      };
+    }
+
+    function renderSwitchModeHint() {
+      switchModeHintEl.textContent = SWITCH_MODE_HINTS[switchModeEl.value] || '';
+    }
+
+    function applySettingsToForm(settings) {
+      systemPromptEl.value = typeof settings.system_prompt === 'string' ? settings.system_prompt : '';
+      switchModeEl.value = settings.switch_mode || 'switch';
+      renderSwitchModeHint();
+      renderToolChecks(settings.tools);
+      renderLocalCliToolChecks(settings.local_cli_tools);
+      renderModelChecks(settings.models);
+    }
+
+    function resetSettingsForm() {
+      applySettingsToForm({
+        system_prompt: defaultSystemPromptText || '',
+        tools: TOOL_NAMES.slice(),
+        local_cli_tools: LOCAL_CLI_TOOL_NAMES.slice(),
+        switch_mode: 'switch',
+        models: []
+      });
+      settingsErrorEl.textContent = '';
+    }
+
+    function activateSettingsTab(tabIndex) {
+      settingsTabs.forEach(function (entry, entryIndex) {
+        const active = entryIndex === tabIndex;
+        entry.tabEl.classList.toggle('settings-tab-active', active);
+        entry.tabEl.setAttribute('aria-selected', active ? 'true' : 'false');
+        entry.panelEl.hidden = !active;
+      });
+    }
+
+    function openSettings() {
+      if (!sessionSettings) return;
+      settingsErrorEl.textContent = '';
+      if (!settingsOpenedOnce) {
+        applySettingsToForm(sessionSettings);
+        activateSettingsTab(0);
+        settingsOpenedOnce = true;
+      }
+      settingsOverlayEl.hidden = false;
+      const overlayRect = settingsOverlayEl.getBoundingClientRect();
+      const rect = panelEl.getBoundingClientRect();
+      const shift = (overlayRect.left + overlayRect.right) / 2 - (rect.left + rect.right) / 2;
+      settingsFormEl.style.transform = shift ? 'translateX(' + (-shift) + 'px)' : '';
+    }
+
+    function closeSettings() {
+      settingsOverlayEl.hidden = true;
+      settingsFormEl.style.transform = '';
+    }
+
+    async function saveSettings() {
+      if (settingsSaving) return;
+      const checkedModels = [];
+      modelChecksEl.querySelectorAll('input:checked').forEach(function (input) {
+        checkedModels.push(input.value);
+      });
+      if (checkedModels.length === 0) {
+        settingsErrorEl.textContent = '请至少选择 1 个模型';
+        return;
+      }
+      if (!localCliToolChecksEl.querySelector('input:checked')) {
+        settingsErrorEl.textContent = '请至少选择 1 项命令行工具';
+        return;
+      }
+      settingsSaving = true;
+      settingsSaveEl.disabled = true;
+      settingsErrorEl.textContent = '';
+      const payload = collectSettingsFromForm();
+      try {
+        const response = await fetch(settingsSetUrl.href, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (!response.ok) {
+          let detail = '保存失败';
+          try {
+            const data = await response.json();
+            if (data && data.error) detail = data.error.message || data.error.code || detail;
+          } catch (error) {}
+          throw new Error(detail);
+        }
+        const data = await response.json();
+        sessionSettings = data;
+        applyEnabledModels(data);
+        closeSettings();
+      } catch (error) {
+        settingsErrorEl.textContent = error && error.message ? error.message : '保存失败';
+      } finally {
+        settingsSaving = false;
+        settingsSaveEl.disabled = false;
+      }
+    }
+
+    function applyEnabledModels(settings) {
+      const selected = settings && Array.isArray(settings.models) ? settings.models : [];
+      const allEnabled = selected.length === 0;
+      const filtered = models.filter(function (model) {
+        return allEnabled || selected.indexOf(model.id) !== -1;
+      });
+      if (filtered.length === 0) return;
+      const previous = modelEl.value;
+      models = filtered;
+      modelEl.replaceChildren();
+      filtered.forEach(function (model) {
+        modelEl.add(new Option(modelLabel(model), model.id));
+      });
+      modelEl.value = filtered.some(function (model) { return model.id === previous; })
+        ? previous
+        : (filtered.some(function (model) { return model.id === requestedModel; }) ? requestedModel : filtered[0].id);
+      syncModel();
+      updateControls();
+    }
+
+    async function loadSettings() {
+      try {
+        const response = await fetch(settingsGetUrl.href, { cache: 'no-store' });
+        if (!response.ok) return;
+        const data = await response.json();
+        sessionSettings = data;
+        defaultSystemPromptText = typeof data.default_system_prompt === 'string' ? data.default_system_prompt : '';
+        applyEnabledModels(data);
+      } catch (error) {}
+    }
+
+    openSettingsEl.addEventListener('click', openSettings);
+    settingsTabs.forEach(function (entry, tabIndex) {
+      entry.tabEl.addEventListener('click', function () {
+        activateSettingsTab(tabIndex);
+        if (entry.panelEl.id === 'panelLocalCliTools') loadLocalCliTools();
+      });
+    });
+    settingsCancelEl.addEventListener('click', closeSettings);
+    settingsOverlayEl.addEventListener('click', function (event) {
+      if (event.target === settingsOverlayEl) closeSettings();
+    });
+    resetSettingsEl.addEventListener('click', resetSettingsForm);
+    settingsFormEl.addEventListener('submit', function (event) {
+      event.preventDefault();
+      saveSettings();
+    });
+    resetSystemPromptEl.addEventListener('click', function () {
+      if (defaultSystemPromptText) {
+        systemPromptEl.value = defaultSystemPromptText;
+      }
+    });
+    clearSystemPromptEl.addEventListener('click', function () {
+      systemPromptEl.value = '';
+    });
+    resetToolChecksEl.addEventListener('click', function () {
+      renderToolChecks(TOOL_NAMES.slice());
+    });
+    selectAllToolsEl.addEventListener('click', function () {
+      toolChecksEl.querySelectorAll('input[type="checkbox"]').forEach(function (input) { input.checked = true; });
+    });
+    clearToolChecksEl.addEventListener('click', function () {
+      toolChecksEl.querySelectorAll('input[type="checkbox"]').forEach(function (input) { input.checked = false; });
+    });
+    resetLocalCliToolChecksEl.addEventListener('click', function () {
+      renderLocalCliToolChecks(LOCAL_CLI_TOOL_NAMES.slice());
+      loadLocalCliTools();
+    });
+    selectAllLocalCliToolsEl.addEventListener('click', function () {
+      localCliToolChecksEl.querySelectorAll('input[type="checkbox"]').forEach(function (input) { input.checked = true; });
+      loadLocalCliTools();
+    });
+    clearLocalCliToolsEl.addEventListener('click', function () {
+      localCliToolChecksEl.querySelectorAll('input[type="checkbox"]').forEach(function (input) { input.checked = false; });
+      loadLocalCliTools();
+    });
+    localCliToolChecksEl.addEventListener('change', function (event) {
+      if (!localCliToolChecksEl.querySelector('input:checked')) {
+        event.target.checked = true;
+      }
+      loadLocalCliTools();
+    });
+    resetSwitchModeEl.addEventListener('click', function () {
+      switchModeEl.value = 'switch';
+      renderSwitchModeHint();
+    });
+    resetModelChecksEl.addEventListener('click', function () {
+      renderModelChecks([]);
+    });
+    $('selectAllModels').addEventListener('click', function () {
+      modelChecksEl.querySelectorAll('input[type="checkbox"]').forEach(function (input) { input.checked = true; });
+      updateModelCountHint();
+    });
+    $('clearModelChecks').addEventListener('click', function () {
+      modelChecksEl.querySelectorAll('input[type="checkbox"]').forEach(function (input) { input.checked = false; });
+      updateModelCountHint();
+    });
+    modelChecksEl.addEventListener('change', updateModelCountHint);
+    switchModeEl.addEventListener('change', renderSwitchModeHint);
+
     renderWelcome();
     loadModels();
+    loadSettings();
   })();
   </script>
 </body>
