@@ -664,6 +664,9 @@ function Get-AgentLocalCliTools { param([hashtable]$State, [string[]]$ToolNames 
         foreach ($name in $validNames) { if ($State['cliTools'].ContainsKey($name)) { $cached[$name] = $State['cliTools'][$name] } }
         if ($cached.Count -eq $validNames.Count) { return $cached }
     }
+    # 特殊版本探测：某些工具需要特定的版本参数或输出行号
+    $specialFlags = @{ '7z' = @('-version'); 'unzip' = @('-v'); 'ffmpeg' = @('-version') }
+    $specialLine = @{ 'zip' = 2 }
     $tools = @{}
     foreach ($name in $validNames) {
         try {
@@ -672,7 +675,8 @@ function Get-AgentLocalCliTools { param([hashtable]$State, [string[]]$ToolNames 
             $exePath = [string]$found.Source
             if ($exePath -match 'WindowsApps') { continue }
             $version = ''
-            foreach ($flag in @('--version', '-version')) {
+            $flags = if ($specialFlags.ContainsKey($name)) { [string[]]$specialFlags[$name] } else { @('--version', '-version') }
+            foreach ($flag in $flags) {
                 try {
                     $info = [Diagnostics.ProcessStartInfo]::new($exePath, $flag); $info.UseShellExecute = $false; $info.CreateNoWindow = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true
                     $probe = [Diagnostics.Process]::new(); $probe.StartInfo = $info; [void]$probe.Start()
@@ -682,7 +686,14 @@ function Get-AgentLocalCliTools { param([hashtable]$State, [string[]]$ToolNames 
                     $output = ''
                     try { if ($stdoutTask.Wait(1500)) { $output += $stdoutTask.Result } } catch { }
                     try { if ($stderrTask.Wait(1500)) { $output += $stderrTask.Result } } catch { }
-                    if ($probe.ExitCode -eq 0 -and $output.Trim()) { $version = $output.Split("`n")[0].Trim(); break }
+                    if ($probe.ExitCode -eq 0 -and $output.Trim()) {
+                        $lines = @($output.Split("`n") | Where-Object { $_.Trim() })
+                        $lineIndex = if ($specialLine.ContainsKey($name)) { [Math]::Min($specialLine[$name], $lines.Count) } else { 1 }
+                        $version = $lines[$lineIndex - 1].Trim()
+                        # 去除 ANSI 转义码
+                        $version = [regex]::Replace($version, '\x1b\[[0-9;]*[A-Za-z]', '')
+                        break
+                    }
                 } catch { }
                 finally { try { if ($null -ne $probe) { $probe.Dispose() } } catch { } }
             }
